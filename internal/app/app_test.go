@@ -6,7 +6,9 @@ import (
 	"time"
 
 	"taskdeck/internal/config"
+	"taskdeck/internal/runner/runnertest"
 	"taskdeck/internal/store"
+	"taskdeck/internal/tmux"
 )
 
 var testNow = time.Date(2026, 12, 5, 0, 29, 0, 0, time.FixedZone("IST", 5*3600+1800))
@@ -18,13 +20,21 @@ func newTestApp(t *testing.T) *App {
 	if err := config.Init(home); err != nil {
 		t.Fatal(err)
 	}
+	fake := &runnertest.Fake{}
 	return &App{
 		Home:               home,
 		Config:             config.Defaults(),
 		Store:              store.New(home),
 		ClaudeProjectsRoot: t.TempDir(),
+		Runner:             fake,
+		Tmux:               tmux.Client{Runner: fake, Session: "taskdeck", Inside: func() bool { return false }},
 		Now:                func() time.Time { return testNow },
 	}
+}
+
+// fakeRunnerOf returns the fake behind newTestApp's runner.
+func fakeRunnerOf(application *App) *runnertest.Fake {
+	return application.Runner.(*runnertest.Fake)
 }
 
 func createTask(t *testing.T, application *App, task store.Task) *store.Task {

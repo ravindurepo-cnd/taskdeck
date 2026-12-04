@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -22,6 +23,7 @@ const usage = `usage:
         [--due "12/10/26 17:00"] [--priority 1-3]
   taskdeck list                  print the ranked list as plain text
   taskdeck park <id> [--wake "12/10/26 09:00"] [--note "text"]
+  taskdeck resume <id>           open or select the task's tmux window
 
 Task ids can be shortened to any unique prefix.
 `
@@ -46,6 +48,8 @@ func run(arguments []string) int {
 		return runList(application)
 	case "park":
 		return runPark(application, rest)
+	case "resume":
+		return runResume(application, rest)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return 0
@@ -66,10 +70,39 @@ func failUsage(message string) int {
 }
 
 func runHomeScreen(application *app.App) int {
-	if _, err := tea.NewProgram(tui.New(application), tea.WithAltScreen()).Run(); err != nil {
+	finalModel, err := tea.NewProgram(tui.New(application), tea.WithAltScreen()).Run()
+	if err != nil {
 		return fail(err)
 	}
+	if model, ok := finalModel.(tui.Model); ok && model.ExitMessage() != "" {
+		fmt.Println(model.ExitMessage())
+	}
 	return 0
+}
+
+func runResume(application *app.App, arguments []string) int {
+	id, code := singleTaskID(application, "resume", arguments)
+	if code != 0 {
+		return code
+	}
+	result, err := application.Resume(context.Background(), id)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Println(result.Message)
+	return 0
+}
+
+// singleTaskID resolves the one task id a command takes; a non-zero code means it failed.
+func singleTaskID(application *app.App, command string, arguments []string) (string, int) {
+	if len(arguments) != 1 || strings.HasPrefix(arguments[0], "--") {
+		return "", failUsage(command + " needs exactly one task id")
+	}
+	id, err := application.Store.Resolve(arguments[0])
+	if err != nil {
+		return "", fail(err)
+	}
+	return id, 0
 }
 
 func runList(application *app.App) int {

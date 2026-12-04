@@ -8,7 +8,9 @@ import (
 
 	"taskdeck/internal/claude"
 	"taskdeck/internal/config"
+	"taskdeck/internal/runner"
 	"taskdeck/internal/store"
+	"taskdeck/internal/tmux"
 )
 
 // App wires the store, settings and the outside world (clock, commands) together; tests
@@ -19,6 +21,8 @@ type App struct {
 	ConfigProblem      string
 	Store              *store.Store
 	ClaudeProjectsRoot string
+	Runner             runner.Runner
+	Tmux               tmux.Client
 	Now                func() time.Time
 }
 
@@ -42,7 +46,13 @@ func Open() (*App, error) {
 		Config:             settings,
 		Store:              store.New(home),
 		ClaudeProjectsRoot: claudeProjectsRoot,
+		Runner:             runner.Exec{},
 		Now:                time.Now,
+	}
+	application.Tmux = tmux.Client{
+		Runner:  application.Runner,
+		Session: settings.TmuxSession,
+		Inside:  tmux.IsInsideTmux,
 	}
 	if err != nil {
 		application.ConfigProblem = err.Error()

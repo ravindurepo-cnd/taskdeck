@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+
 	tea "github.com/charmbracelet/bubbletea"
 
 	"taskdeck/internal/app"
@@ -101,6 +103,17 @@ func (model Model) submitPark() (tea.Model, tea.Cmd) {
 			return operationFinishedMessage{}, err
 		}
 		return operationFinishedMessage{text: app.DescribePark(*task, application.Now())}, nil
+	})
+}
+
+func (model Model) resume(id string) tea.Cmd {
+	application := model.application
+	return runOperation(func() (operationFinishedMessage, error) {
+		result, err := application.Resume(context.Background(), id)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: result.Message, quit: result.AttachCommand != ""}, nil
 	})
 }
 

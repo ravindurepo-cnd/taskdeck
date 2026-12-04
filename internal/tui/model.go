@@ -42,6 +42,13 @@ type Model struct {
 	choiceLabel string
 	targetID    string
 	draft       app.AddRequest
+	exitMessage string
+}
+
+// ExitMessage is what to print after the home screen closes, such as the tmux command to
+// run when a task was resumed from outside tmux.
+func (model Model) ExitMessage() string {
+	return model.exitMessage
 }
 
 // New builds the home screen for an opened app.
@@ -56,10 +63,12 @@ type boardLoadedMessage struct {
 
 type refreshTickMessage struct{}
 
-// operationFinishedMessage reports a finished flow; selectID moves the cursor to a task.
+// operationFinishedMessage reports a finished flow; selectID moves the cursor to a task, and
+// quit closes the home screen and prints text.
 type operationFinishedMessage struct {
 	text     string
 	selectID string
+	quit     bool
 	err      error
 }
 
@@ -113,6 +122,10 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if message.selectID != "" {
 			model.selectedID = message.selectID
 		}
+		if message.quit && message.err == nil {
+			model.exitMessage = message.text
+			return model, tea.Quit
+		}
 		return model, model.loadBoard()
 	case tea.KeyMsg:
 		if model.mode != modeList {
@@ -141,6 +154,11 @@ func (model Model) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "a":
 		model.draft = app.AddRequest{}
 		model.openChoice(modeAddKind, addKindLabel)
+	case "enter":
+		if task, ok := model.selected(); ok {
+			model.message = "opening " + task.Title + "…"
+			return model, model.resume(task.ID)
+		}
 	}
 	return model, nil
 }

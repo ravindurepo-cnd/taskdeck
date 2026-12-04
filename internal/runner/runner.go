@@ -1,0 +1,67 @@
+// Package runner runs external commands (git, tmux, claude) behind an interface that tests
+// replace with a fake.
+package runner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+)
+
+// Command is one external command.
+type Command struct {
+	Dir       string
+	Stdin     string
+	Name      string
+	Arguments []string
+}
+
+// String renders the command for error messages.
+func (command Command) String() string {
+	return strings.TrimSpace(command.Name + " " + strings.Join(command.Arguments, " "))
+}
+
+// Runner runs a command and returns its standard output.
+type Runner interface {
+	Run(ctx context.Context, command Command) (string, error)
+}
+
+// Exec runs commands for real.
+type Exec struct{}
+
+// Run runs the command; a failure carries the command's standard error, which is where git,
+// tmux and claude explain themselves.
+func (Exec) Run(ctx context.Context, command Command) (string, error) {
+	process := exec.CommandContext(ctx, command.Name, command.Arguments...)
+	process.Dir = command.Dir
+	if command.Stdin != "" {
+		process.Stdin = strings.NewReader(command.Stdin)
+	}
+	var standardOutput, standardError bytes.Buffer
+	process.Stdout = &standardOutput
+	process.Stderr = &standardError
+	err := process.Run()
+	if err == nil {
+		return standardOutput.String(), nil
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return standardOutput.String(), fmt.Errorf("%s %s: timed out", command.Name,
+			firstArgument(command))
+	}
+	detail := strings.TrimSpace(standardError.String())
+	if detail == "" {
+		detail = err.Error()
+	}
+	return standardOutput.String(), fmt.Errorf("%s %s: %s", command.Name, firstArgument(command),
+		detail)
+}
+
+func firstArgument(command Command) string {
+	if len(command.Arguments) == 0 {
+		return ""
+	}
+	return command.Arguments[0]
+}
