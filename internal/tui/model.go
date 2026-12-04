@@ -21,6 +21,10 @@ type inputMode int
 const (
 	modeList inputMode = iota
 	modePark
+	modeAddKind
+	modeAddTitle
+	modeAddTicket
+	modeAddNextAction
 )
 
 // Model is the home screen's state.
@@ -35,7 +39,9 @@ type Model struct {
 	message     string
 	mode        inputMode
 	editor      lineEditor
+	choiceLabel string
 	targetID    string
+	draft       app.AddRequest
 }
 
 // New builds the home screen for an opened app.
@@ -50,16 +56,19 @@ type boardLoadedMessage struct {
 
 type refreshTickMessage struct{}
 
+// operationFinishedMessage reports a finished flow; selectID moves the cursor to a task.
 type operationFinishedMessage struct {
-	text string
-	err  error
+	text     string
+	selectID string
+	err      error
 }
 
 // runOperation runs a flow off the UI goroutine and reports its outcome on the message line.
-func runOperation(operation func() (string, error)) tea.Cmd {
+func runOperation(operation func() (operationFinishedMessage, error)) tea.Cmd {
 	return func() tea.Msg {
-		text, err := operation()
-		return operationFinishedMessage{text: text, err: err}
+		finished, err := operation()
+		finished.err = err
+		return finished
 	}
 }
 
@@ -101,6 +110,9 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if message.err != nil {
 			model.message = "error: " + message.err.Error()
 		}
+		if message.selectID != "" {
+			model.selectedID = message.selectID
+		}
 		return model, model.loadBoard()
 	case tea.KeyMsg:
 		if model.mode != modeList {
@@ -126,51 +138,11 @@ func (model Model) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if task, ok := model.selected(); ok {
 			model.openPrompt(modePark, task.ID, app.ParkPromptLabel)
 		}
+	case "a":
+		model.draft = app.AddRequest{}
+		model.openChoice(modeAddKind, addKindLabel)
 	}
 	return model, nil
-}
-
-func (model *Model) openPrompt(mode inputMode, targetID, label string) {
-	model.mode = mode
-	model.targetID = targetID
-	model.editor = newLineEditor(label, "")
-	model.message = ""
-}
-
-func (model Model) handlePromptKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	outcome := model.editor.handleKey(key)
-	if outcome == editorEditing {
-		return model, nil
-	}
-	mode := model.mode
-	model.mode = modeList
-	if outcome == editorCancelled {
-		model.message = "cancelled"
-		return model, nil
-	}
-	switch mode {
-	case modePark:
-		return model.submitPark()
-	}
-	return model, nil
-}
-
-func (model Model) submitPark() (tea.Model, tea.Cmd) {
-	application := model.application
-	request, err := app.ParseParkLine(model.editor.value(), application.Now())
-	if err != nil {
-		model.mode = modePark
-		model.message = "error: " + err.Error()
-		return model, nil
-	}
-	targetID := model.targetID
-	return model, runOperation(func() (string, error) {
-		task, err := application.Park(targetID, request)
-		if err != nil {
-			return "", err
-		}
-		return app.DescribePark(*task, application.Now()), nil
-	})
 }
 
 func (model *Model) moveCursor(step int) {
@@ -273,7 +245,7 @@ func (model Model) footerLines() []string {
 	}
 	lines = append(lines, model.message)
 	if model.mode != modeList {
-		lines = append(lines, model.editor.render())
+		lines = append(lines, model.promptLine())
 	}
 	return lines
 }

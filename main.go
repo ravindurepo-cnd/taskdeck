@@ -3,19 +3,27 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"taskdeck/internal/app"
+	"taskdeck/internal/timeutil"
 	"taskdeck/internal/tui"
 )
 
 const usage = `usage:
   taskdeck                       open the home screen
+  taskdeck add "<title>" [kind]  add a task; kind is code, review, email or other (default)
+        [--next "next action"] [--ticket "text or link" | --ticket -  (read stdin)]
+        [--due "12/10/26 17:00"] [--priority 1-3]
   taskdeck list                  print the ranked list as plain text
   taskdeck park <id> [--wake "12/10/26 09:00"] [--note "text"]
+
+Task ids can be shortened to any unique prefix.
 `
 
 func main() {
@@ -32,6 +40,8 @@ func run(arguments []string) int {
 	}
 	command, rest := arguments[0], arguments[1:]
 	switch command {
+	case "add":
+		return runAdd(application, rest)
 	case "list":
 		return runList(application)
 	case "park":
@@ -68,6 +78,56 @@ func runList(application *app.App) int {
 		return fail(err)
 	}
 	fmt.Print(tui.FormatPlainList(board))
+	return 0
+}
+
+func runAdd(application *app.App, arguments []string) int {
+	line, err := parseCommandLine(arguments,
+		[]string{"next", "ticket", "due", "priority", "repo"}, []string{"wait"})
+	if err != nil {
+		return failUsage(err.Error())
+	}
+	if len(line.positionals) < 1 || len(line.positionals) > 2 {
+		return failUsage("add needs a title and optionally a kind")
+	}
+	request := app.AddRequest{
+		Title:              line.positionals[0],
+		NextAction:         line.values["next"],
+		Ticket:             line.values["ticket"],
+		Repo:               line.values["repo"],
+		StartInvestigation: !line.switches["wait"],
+	}
+	if len(line.positionals) == 2 {
+		request.Kind = line.positionals[1]
+	}
+	if request.Ticket == "-" {
+		stdin, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return fail(err)
+		}
+		request.Ticket = string(stdin)
+	}
+	if dueText := line.values["due"]; dueText != "" {
+		due, err := timeutil.ParseTime(dueText, application.Now())
+		if err != nil {
+			return fail(err)
+		}
+		request.Due = &due
+	}
+	if priorityText := line.values["priority"]; priorityText != "" {
+		priority, err := strconv.Atoi(priorityText)
+		if err != nil || priority < 1 {
+			return failUsage("--priority must be a whole number, 1 being the highest")
+		}
+		request.Priority = priority
+	}
+	result, err := application.Add(request)
+	if result.Task != nil {
+		fmt.Printf("%s  %s\n", result.Task.ID, result.Message)
+	}
+	if err != nil {
+		return fail(err)
+	}
 	return 0
 }
 
