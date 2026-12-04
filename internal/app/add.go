@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -30,8 +31,9 @@ type AddResult struct {
 }
 
 // Add creates a task. The pasted ticket is kept in ticket.md, and a first brief is written
-// so even a task that is never worked on can be resumed with context.
-func (app *App) Add(request AddRequest) (AddResult, error) {
+// so even a task that is never worked on can be resumed with context. Code tasks also get a
+// worktree and a running agent.
+func (app *App) Add(ctx context.Context, request AddRequest) (AddResult, error) {
 	request.Title = strings.TrimSpace(request.Title)
 	if request.Title == "" {
 		return AddResult{}, errors.New("a task needs a title")
@@ -44,7 +46,7 @@ func (app *App) Add(request AddRequest) (AddResult, error) {
 			strings.Join(store.Kinds, ", "))
 	}
 	if request.Kind == store.KindCode {
-		return AddResult{}, errors.New("code tasks are not supported yet")
+		return app.addCodeTask(ctx, request)
 	}
 	task := app.newTask(request)
 	if err := app.Store.Create(task, app.Now()); err != nil {

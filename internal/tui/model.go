@@ -25,6 +25,8 @@ const (
 	modeAddTitle
 	modeAddTicket
 	modeAddNextAction
+	modeAddRepo
+	modeAddStart
 )
 
 // Model is the home screen's state.

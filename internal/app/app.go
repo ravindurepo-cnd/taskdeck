@@ -4,6 +4,7 @@ package app
 
 import (
 	"fmt"
+	"os/exec"
 	"time"
 
 	"taskdeck/internal/claude"
@@ -23,6 +24,7 @@ type App struct {
 	ClaudeProjectsRoot string
 	Runner             runner.Runner
 	Tmux               tmux.Client
+	LookPath           func(file string) (string, error)
 	Now                func() time.Time
 }
 
@@ -47,6 +49,7 @@ func Open() (*App, error) {
 		Store:              store.New(home),
 		ClaudeProjectsRoot: claudeProjectsRoot,
 		Runner:             runner.Exec{},
+		LookPath:           exec.LookPath,
 		Now:                time.Now,
 	}
 	application.Tmux = tmux.Client{

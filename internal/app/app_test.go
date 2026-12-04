@@ -27,8 +27,10 @@ func newTestApp(t *testing.T) *App {
 		Store:              store.New(home),
 		ClaudeProjectsRoot: t.TempDir(),
 		Runner:             fake,
-		Tmux:               tmux.Client{Runner: fake, Session: "taskdeck", Inside: func() bool { return false }},
-		Now:                func() time.Time { return testNow },
+		Tmux: tmux.Client{Runner: fake, Session: "taskdeck",
+			Inside: func() bool { return false }},
+		LookPath: func(file string) (string, error) { return "/usr/local/bin/" + file, nil },
+		Now:      func() time.Time { return testNow },
 	}
 }
 

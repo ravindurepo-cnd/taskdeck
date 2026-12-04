@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +12,7 @@ import (
 
 func TestAddPlainTask(t *testing.T) {
 	application := newTestApp(t)
-	result, err := application.Add(AddRequest{
+	result, err := application.Add(context.Background(), AddRequest{
 		Title:      "  Send update to Priya ",
 		Kind:       store.KindEmail,
 		NextAction: "send before 17:00",
@@ -42,14 +43,14 @@ func TestAddPlainTask(t *testing.T) {
 
 func TestAddDefaultsAndValidation(t *testing.T) {
 	application := newTestApp(t)
-	result, err := application.Add(AddRequest{Title: "Something"})
+	result, err := application.Add(context.Background(), AddRequest{Title: "Something"})
 	if err != nil || result.Task.Kind != store.KindOther {
 		t.Errorf("result = %+v, %v", result, err)
 	}
-	if _, err := application.Add(AddRequest{Title: "   "}); err == nil {
+	if _, err := application.Add(context.Background(), AddRequest{Title: "   "}); err == nil {
 		t.Error("empty title accepted")
 	}
-	if _, err := application.Add(AddRequest{Title: "x", Kind: "meeting"}); err == nil {
+	if _, err := application.Add(context.Background(), AddRequest{Title: "x", Kind: "meeting"}); err == nil {
 		t.Error("unknown kind accepted")
 	}
 }

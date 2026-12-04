@@ -154,7 +154,7 @@ func runAdd(application *app.App, arguments []string) int {
 		}
 		request.Priority = priority
 	}
-	result, err := application.Add(request)
+	result, err := application.Add(context.Background(), request)
 	if result.Task != nil {
 		fmt.Printf("%s  %s\n", result.Task.ID, result.Message)
 	}
