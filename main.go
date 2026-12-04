@@ -4,6 +4,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -14,6 +15,7 @@ import (
 const usage = `usage:
   taskdeck                       open the home screen
   taskdeck list                  print the ranked list as plain text
+  taskdeck park <id> [--wake "12/10/26 09:00"] [--note "text"]
 `
 
 func main() {
@@ -23,28 +25,39 @@ func main() {
 func run(arguments []string) int {
 	application, err := app.Open()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "taskdeck:", err)
-		return 1
+		return fail(err)
 	}
 	if len(arguments) == 0 {
 		return runHomeScreen(application)
 	}
-	switch arguments[0] {
+	command, rest := arguments[0], arguments[1:]
+	switch command {
 	case "list":
 		return runList(application)
+	case "park":
+		return runPark(application, rest)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "taskdeck: unknown command %q\n\n%s", arguments[0], usage)
+		fmt.Fprintf(os.Stderr, "taskdeck: unknown command %q\n\n%s", command, usage)
 		return 2
 	}
 }
 
+func fail(err error) int {
+	fmt.Fprintln(os.Stderr, "taskdeck:", err)
+	return 1
+}
+
+func failUsage(message string) int {
+	fmt.Fprintf(os.Stderr, "taskdeck: %s\n\n%s", message, usage)
+	return 2
+}
+
 func runHomeScreen(application *app.App) int {
 	if _, err := tea.NewProgram(tui.New(application), tea.WithAltScreen()).Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "taskdeck:", err)
-		return 1
+		return fail(err)
 	}
 	return 0
 }
@@ -52,9 +65,80 @@ func runHomeScreen(application *app.App) int {
 func runList(application *app.App) int {
 	board, err := application.LoadBoard()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "taskdeck:", err)
-		return 1
+		return fail(err)
 	}
 	fmt.Print(tui.FormatPlainList(board))
 	return 0
+}
+
+func runPark(application *app.App, arguments []string) int {
+	line, err := parseCommandLine(arguments, []string{"wake", "note"}, nil)
+	if err != nil {
+		return failUsage(err.Error())
+	}
+	if len(line.positionals) != 1 {
+		return failUsage("park needs exactly one task id")
+	}
+	id, err := application.Store.Resolve(line.positionals[0])
+	if err != nil {
+		return fail(err)
+	}
+	request := app.ParkRequest{Note: line.values["note"]}
+	if wakeText := line.values["wake"]; wakeText != "" {
+		wakeAt, err := app.ParseWakeTime(wakeText, application.Now())
+		if err != nil {
+			return fail(err)
+		}
+		request.WakeAt = &wakeAt
+	}
+	task, err := application.Park(id, request)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Println(app.DescribePark(*task, application.Now()))
+	return 0
+}
+
+// commandLine is a subcommand's arguments split into positionals, --name value flags and
+// --name switches; flags may come before or after positionals.
+type commandLine struct {
+	positionals []string
+	values      map[string]string
+	switches    map[string]bool
+}
+
+func parseCommandLine(arguments, valueFlags, switchFlags []string) (commandLine, error) {
+	line := commandLine{values: map[string]string{}, switches: map[string]bool{}}
+	isValueFlag := toSet(valueFlags)
+	isSwitchFlag := toSet(switchFlags)
+	for index := 0; index < len(arguments); index++ {
+		argument := arguments[index]
+		if !strings.HasPrefix(argument, "--") || argument == "--" {
+			line.positionals = append(line.positionals, argument)
+			continue
+		}
+		name, inlineValue, hasInlineValue := strings.Cut(strings.TrimPrefix(argument, "--"), "=")
+		switch {
+		case isSwitchFlag[name] && !hasInlineValue:
+			line.switches[name] = true
+		case isValueFlag[name] && hasInlineValue:
+			line.values[name] = inlineValue
+		case isValueFlag[name] && index+1 < len(arguments):
+			index++
+			line.values[name] = arguments[index]
+		case isValueFlag[name]:
+			return line, fmt.Errorf("--%s needs a value", name)
+		default:
+			return line, fmt.Errorf("unknown flag --%s", name)
+		}
+	}
+	return line, nil
+}
+
+func toSet(names []string) map[string]bool {
+	set := map[string]bool{}
+	for _, name := range names {
+		set[name] = true
+	}
+	return set
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"taskdeck/internal/claude"
 	"taskdeck/internal/config"
 	"taskdeck/internal/store"
 )
@@ -13,11 +14,12 @@ import (
 // App wires the store, settings and the outside world (clock, commands) together; tests
 // replace the outside world with fakes.
 type App struct {
-	Home          string
-	Config        config.Config
-	ConfigProblem string
-	Store         *store.Store
-	Now           func() time.Time
+	Home               string
+	Config             config.Config
+	ConfigProblem      string
+	Store              *store.Store
+	ClaudeProjectsRoot string
+	Now                func() time.Time
 }
 
 // Open prepares the taskdeck root and loads config.json. A config.json that cannot be read
@@ -30,8 +32,18 @@ func Open() (*App, error) {
 	if err := config.Init(home); err != nil {
 		return nil, fmt.Errorf("preparing %s: %w", home, err)
 	}
+	claudeProjectsRoot, err := claude.ProjectsRoot()
+	if err != nil {
+		return nil, err
+	}
 	settings, err := config.Load(home)
-	application := &App{Home: home, Config: settings, Store: store.New(home), Now: time.Now}
+	application := &App{
+		Home:               home,
+		Config:             settings,
+		Store:              store.New(home),
+		ClaudeProjectsRoot: claudeProjectsRoot,
+		Now:                time.Now,
+	}
 	if err != nil {
 		application.ConfigProblem = err.Error()
 	}

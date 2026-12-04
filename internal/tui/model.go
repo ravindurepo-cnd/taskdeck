@@ -16,6 +16,13 @@ const refreshInterval = 30 * time.Second
 
 const headerLine = "taskdeck   j/k move  enter resume  p park  a add  / search  d done  q quit"
 
+type inputMode int
+
+const (
+	modeList inputMode = iota
+	modePark
+)
+
 // Model is the home screen's state.
 type Model struct {
 	application *app.App
@@ -26,6 +33,9 @@ type Model struct {
 	width       int
 	height      int
 	message     string
+	mode        inputMode
+	editor      lineEditor
+	targetID    string
 }
 
 // New builds the home screen for an opened app.
@@ -39,6 +49,19 @@ type boardLoadedMessage struct {
 }
 
 type refreshTickMessage struct{}
+
+type operationFinishedMessage struct {
+	text string
+	err  error
+}
+
+// runOperation runs a flow off the UI goroutine and reports its outcome on the message line.
+func runOperation(operation func() (string, error)) tea.Cmd {
+	return func() tea.Msg {
+		text, err := operation()
+		return operationFinishedMessage{text: text, err: err}
+	}
+}
 
 // Init loads the board and starts the refresh timer.
 func (model Model) Init() tea.Cmd {
@@ -73,7 +96,16 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return model, nil
 	case refreshTickMessage:
 		return model, tea.Batch(model.loadBoard(), scheduleRefresh())
+	case operationFinishedMessage:
+		model.message = message.text
+		if message.err != nil {
+			model.message = "error: " + message.err.Error()
+		}
+		return model, model.loadBoard()
 	case tea.KeyMsg:
+		if model.mode != modeList {
+			return model.handlePromptKey(message)
+		}
 		return model.handleListKey(message)
 	}
 	return model, nil
@@ -90,8 +122,55 @@ func (model Model) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		model.message = ""
 		return model, model.loadBoard()
+	case "p":
+		if task, ok := model.selected(); ok {
+			model.openPrompt(modePark, task.ID, app.ParkPromptLabel)
+		}
 	}
 	return model, nil
+}
+
+func (model *Model) openPrompt(mode inputMode, targetID, label string) {
+	model.mode = mode
+	model.targetID = targetID
+	model.editor = newLineEditor(label, "")
+	model.message = ""
+}
+
+func (model Model) handlePromptKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	outcome := model.editor.handleKey(key)
+	if outcome == editorEditing {
+		return model, nil
+	}
+	mode := model.mode
+	model.mode = modeList
+	if outcome == editorCancelled {
+		model.message = "cancelled"
+		return model, nil
+	}
+	switch mode {
+	case modePark:
+		return model.submitPark()
+	}
+	return model, nil
+}
+
+func (model Model) submitPark() (tea.Model, tea.Cmd) {
+	application := model.application
+	request, err := app.ParseParkLine(model.editor.value(), application.Now())
+	if err != nil {
+		model.mode = modePark
+		model.message = "error: " + err.Error()
+		return model, nil
+	}
+	targetID := model.targetID
+	return model, runOperation(func() (string, error) {
+		task, err := application.Park(targetID, request)
+		if err != nil {
+			return "", err
+		}
+		return app.DescribePark(*task, application.Now()), nil
+	})
 }
 
 func (model *Model) moveCursor(step int) {
@@ -193,6 +272,9 @@ func (model Model) footerLines() []string {
 				valueOrDash(task.WorkDir())))
 	}
 	lines = append(lines, model.message)
+	if model.mode != modeList {
+		lines = append(lines, model.editor.render())
+	}
 	return lines
 }
 
