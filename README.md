@@ -43,7 +43,8 @@ Checked on this machine with Claude Code 2.1.336 and tmux 3.6a.
 - `sync` sets needs-me when the agent's last turn has ended (it is waiting on you), and clears
   it while the agent is working. `n` lets you set it yourself.
 - Brief rewrites run as a detached `taskdeck brief <id>` so parking stays instant. They use
-  `claude -p --no-session-persistence --tools ""` in the task folder.
+  `claude -p --no-session-persistence --tools ""` from the taskdeck root, so no project
+  settings load and no transcript is saved.
 - A pasted ticket is kept in `ticket.md`, and every task gets a first `brief.md` when added.
 - `resume_max_messages` counts every user and assistant entry, tool calls included.
 - The windows taskdeck opens drop to a shell in the worktree when claude exits.

@@ -83,7 +83,7 @@ func TestWriteBriefRunsClaude(t *testing.T) {
 	}
 	command := fake.Commands()[0]
 	if command.String() != "/usr/local/bin/claude -p --no-session-persistence --tools" ||
-		command.Dir != application.Store.Dir(task.ID) {
+		command.Dir != application.Home {
 		t.Errorf("command = %q in %s", command.Arguments, command.Dir)
 	}
 	for _, expected := range []string{

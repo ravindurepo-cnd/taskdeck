@@ -47,8 +47,9 @@ func (app *App) BriefDue(task store.Task, parkTime time.Time) bool {
 
 // WriteBrief rewrites brief.md with claude -p, using prompts/brief.md as the instructions and
 // the old brief, recent status lines and the last transcript lines as input. It runs in the
-// task folder so no project settings load, and saves no session of its own. On failure the
-// old brief stays and the error goes to events.log.
+// taskdeck root so no project settings load and Claude Code keeps one project folder for all
+// briefs, and it saves no session of its own. On failure the old brief stays and the error
+// goes to events.log.
 func (app *App) WriteBrief(ctx context.Context, id string) error {
 	task, err := app.Store.Load(id)
 	if err != nil {
@@ -57,7 +58,7 @@ func (app *App) WriteBrief(ctx context.Context, id string) error {
 	timeoutContext, cancel := context.WithTimeout(ctx, BriefTimeout)
 	defer cancel()
 	output, err := app.Runner.Run(timeoutContext, runner.Command{
-		Dir:       app.Store.Dir(id),
+		Dir:       app.Home,
 		Stdin:     app.briefInput(*task),
 		Name:      app.claudePath(),
 		Arguments: []string{"-p", "--no-session-persistence", "--tools", ""},
