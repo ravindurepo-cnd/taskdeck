@@ -64,17 +64,29 @@ func Rank(tasks []Task, now time.Time, defaultStaleAfter time.Duration) []Sectio
 }
 
 // Classify picks one task's group; the reason is the first condition that matched. A parked
-// task stays parked whatever its age or needs-me flag: parking is the user saying "not now".
+// task stays parked whatever its age or needs-me flag, because parking is the user saying
+// "not now"; only a passed wake time brings it back.
 func Classify(task Task, now time.Time, defaultStaleAfter time.Duration) (Group, string) {
 	age := now.Sub(task.LastTouched)
+	wakePassed := task.WakeAt != nil && !task.WakeAt.After(now)
 	if task.Parked {
-		return GroupParked, "parked"
+		switch {
+		case wakePassed:
+			return GroupNeedsYou, "woke " + timeutil.FormatWhen(*task.WakeAt, now)
+		case task.WakeAt != nil:
+			return GroupParked, "wakes " + timeutil.FormatWhen(*task.WakeAt, now)
+		default:
+			return GroupParked, "parked"
+		}
 	}
 	if task.NeedsMe {
 		return GroupNeedsYou, "waiting on you"
 	}
 	if age > staleLimit(task, defaultStaleAfter) {
 		return GroupNeedsYou, "untouched " + timeutil.FormatAge(age)
+	}
+	if wakePassed {
+		return GroupNeedsYou, "woke " + timeutil.FormatWhen(*task.WakeAt, now)
 	}
 	if task.Kind == KindCode && task.Worktree != nil {
 		return GroupInProgress, "agent working, updated " + timeutil.FormatAge(age) + " ago"

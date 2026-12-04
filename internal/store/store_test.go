@@ -73,6 +73,54 @@ func TestRankParkedAtBottom(t *testing.T) {
 	assertIDs(t, sections[GroupParked], "parked")
 }
 
+func TestRankWakeTimes(t *testing.T) {
+	nextThursday := time.Date(2026, 12, 10, 9, 0, 0, 0, now.Location())
+	earlierToday := now.Add(-time.Minute)
+	sleeping := taskTouched("sleeping", time.Hour)
+	sleeping.Parked = true
+	sleeping.WakeAt = &nextThursday
+	woken := taskTouched("woken", 5*day)
+	woken.Parked = true
+	woken.WakeAt = &earlierToday
+	indefinite := taskTouched("indefinite", 30*day)
+	indefinite.Parked = true
+	reminder := taskTouched("reminder", time.Hour)
+	reminder.WakeAt = &earlierToday
+	sections := Rank([]Task{sleeping, woken, indefinite, reminder}, now, day)
+	assertIDs(t, sections[GroupNeedsYou], "woken", "reminder")
+	assertIDs(t, sections[GroupParked], "indefinite", "sleeping")
+	reasons := map[string]string{}
+	for _, section := range sections {
+		for _, ranked := range section.Tasks {
+			reasons[ranked.Task.ID] = ranked.Reason
+		}
+	}
+	expected := map[string]string{
+		"sleeping":   "wakes Thu 09:00",
+		"woken":      "woke Sat 00:28",
+		"indefinite": "parked",
+		"reminder":   "woke Sat 00:28",
+	}
+	for id, reason := range expected {
+		if reasons[id] != reason {
+			t.Errorf("%s reason = %q; want %q", id, reasons[id], reason)
+		}
+	}
+}
+
+func TestRankWakeAtCrossesIntoNeedsYou(t *testing.T) {
+	wakeAt := now.Add(time.Hour)
+	parked := taskTouched("parked", time.Hour)
+	parked.Parked = true
+	parked.WakeAt = &wakeAt
+	if group, _ := Classify(parked, now, day); group != GroupParked {
+		t.Errorf("before wake: group = %s", group.Title())
+	}
+	if group, _ := Classify(parked, wakeAt, day); group != GroupNeedsYou {
+		t.Errorf("at wake: group = %s", group.Title())
+	}
+}
+
 func TestRankDropsDoneTasks(t *testing.T) {
 	finished := taskTouched("finished", time.Minute)
 	finished.Done = true
