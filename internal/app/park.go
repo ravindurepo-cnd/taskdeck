@@ -59,7 +59,8 @@ func ParseWakeTime(text string, now time.Time) (time.Time, error) {
 }
 
 // Park sets a task aside and records why. An empty note becomes the last agent message of the
-// latest linked session, or the last user message, so parking never needs typing.
+// latest linked session, or the last user message, so parking never needs typing. When a
+// brief is due it is rewritten in a background process, which keeps parking fast.
 func (app *App) Park(id string, request ParkRequest) (*store.Task, error) {
 	task, err := app.Store.Load(id)
 	if err != nil {
@@ -86,6 +87,11 @@ func (app *App) Park(id string, request ParkRequest) (*store.Task, error) {
 		details["wake_at"] = request.WakeAt.Format(time.RFC3339)
 	}
 	app.logEvent(task.ID, "park", details)
+	if app.BriefDue(*task, now) {
+		if err := app.SpawnBrief(task.ID); err != nil {
+			app.logEvent(task.ID, "brief_failed", map[string]any{"error": err.Error()})
+		}
+	}
 	return task, nil
 }
 

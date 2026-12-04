@@ -29,8 +29,9 @@ func newTestApp(t *testing.T) *App {
 		Runner:             fake,
 		Tmux: tmux.Client{Runner: fake, Session: "taskdeck",
 			Inside: func() bool { return false }},
-		LookPath: func(file string) (string, error) { return "/usr/local/bin/" + file, nil },
-		Now:      func() time.Time { return testNow },
+		LookPath:   func(file string) (string, error) { return "/usr/local/bin/" + file, nil },
+		SpawnBrief: func(string) error { return nil },
+		Now:        func() time.Time { return testNow },
 	}
 }
 

@@ -24,6 +24,7 @@ const usage = `usage:
   taskdeck list                  print the ranked list as plain text
   taskdeck park <id> [--wake "12/10/26 09:00"] [--note "text"]
   taskdeck resume <id>           open or select the task's tmux window
+  taskdeck brief <id>            rewrite the task's brief.md now (park does this when due)
 
 Task ids can be shortened to any unique prefix.
 `
@@ -50,6 +51,8 @@ func run(arguments []string) int {
 		return runPark(application, rest)
 	case "resume":
 		return runResume(application, rest)
+	case "brief":
+		return runBrief(application, rest)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return 0
@@ -90,6 +93,18 @@ func runResume(application *app.App, arguments []string) int {
 		return fail(err)
 	}
 	fmt.Println(result.Message)
+	return 0
+}
+
+func runBrief(application *app.App, arguments []string) int {
+	id, code := singleTaskID(application, "brief", arguments)
+	if code != 0 {
+		return code
+	}
+	if err := application.WriteBrief(context.Background(), id); err != nil {
+		return fail(err)
+	}
+	fmt.Println("brief rewritten:", application.Store.BriefPath(id))
 	return 0
 }
 

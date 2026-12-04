@@ -25,6 +25,7 @@ type App struct {
 	Runner             runner.Runner
 	Tmux               tmux.Client
 	LookPath           func(file string) (string, error)
+	SpawnBrief         func(id string) error
 	Now                func() time.Time
 }
 
@@ -50,6 +51,7 @@ func Open() (*App, error) {
 		ClaudeProjectsRoot: claudeProjectsRoot,
 		Runner:             runner.Exec{},
 		LookPath:           exec.LookPath,
+		SpawnBrief:         SpawnDetachedBrief,
 		Now:                time.Now,
 	}
 	application.Tmux = tmux.Client{

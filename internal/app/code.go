@@ -140,11 +140,7 @@ func (app *App) investigationPrompt(ticket string) string {
 // claudeCommand is the window command that runs claude with arguments. claude is resolved
 // on taskdeck's PATH because the tmux server may have been started with a different one.
 func (app *App) claudeCommand(arguments ...string) []string {
-	claudePath := app.Config.ClaudeBin
-	if resolved, err := app.LookPath(claudePath); err == nil {
-		claudePath = resolved
-	}
-	command := []string{"/bin/sh", "-c", keepWindowOpenScript, "taskdeck", claudePath}
+	command := []string{"/bin/sh", "-c", keepWindowOpenScript, "taskdeck", app.claudePath()}
 	return append(command, arguments...)
 }
 
