@@ -50,9 +50,13 @@ func (client Client) FindWindow(ctx context.Context, taskID string) (string, boo
 	if err != nil {
 		return "", false, err
 	}
-	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
-		fields := strings.Split(line, "\t")
-		if len(fields) == 3 && (fields[2] == taskID || fields[1] == taskID) {
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Split(strings.TrimRight(line, "\r"), "\t")
+		if len(fields) < 2 {
+			continue
+		}
+		isTagged := len(fields) > 2 && fields[2] == taskID
+		if isTagged || fields[1] == taskID {
 			return fields[0], true, nil
 		}
 	}
