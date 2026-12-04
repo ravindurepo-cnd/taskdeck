@@ -24,6 +24,9 @@ const usage = `usage:
   taskdeck list                  print the ranked list as plain text
   taskdeck park <id> [--wake "12/10/26 09:00"] [--note "text"]
   taskdeck resume <id>           open or select the task's tmux window
+  taskdeck done <id>             mark done and move the folder to archive/
+  taskdeck sync                  refresh status lines from linked sessions
+  taskdeck doctor                check tmux, claude, git; report broken tasks
   taskdeck brief <id>            rewrite the task's brief.md now (park does this when due)
 
 Task ids can be shortened to any unique prefix.
@@ -53,6 +56,12 @@ func run(arguments []string) int {
 		return runResume(application, rest)
 	case "brief":
 		return runBrief(application, rest)
+	case "done":
+		return runDone(application, rest)
+	case "sync":
+		return runSync(application)
+	case "doctor":
+		return runDoctor(application)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return 0
@@ -93,6 +102,37 @@ func runResume(application *app.App, arguments []string) int {
 		return fail(err)
 	}
 	fmt.Println(result.Message)
+	return 0
+}
+
+func runDone(application *app.App, arguments []string) int {
+	id, code := singleTaskID(application, "done", arguments)
+	if code != 0 {
+		return code
+	}
+	task, err := application.Done(id)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Println(app.DescribeDone(*task))
+	return 0
+}
+
+func runSync(application *app.App) int {
+	changed, err := application.Sync()
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Printf("%d task(s) updated from their sessions\n", changed)
+	return 0
+}
+
+func runDoctor(application *app.App) int {
+	report := application.Doctor()
+	fmt.Print(report.Format())
+	if report.HasProblems() {
+		return 1
+	}
 	return 0
 }
 

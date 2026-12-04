@@ -5,6 +5,7 @@ package app
 import (
 	"fmt"
 	"os/exec"
+	"strings"
 	"time"
 
 	"taskdeck/internal/claude"
@@ -73,7 +74,9 @@ type Board struct {
 	Notes    map[string]string
 }
 
-// LoadBoard reads and ranks every open task.
+// LoadBoard reads and ranks every open task and runs the startup checks: missing tools and
+// a bad config.json go on the BROKEN line, and sessions without a transcript become a note
+// on their task's row.
 func (app *App) LoadBoard() (Board, error) {
 	tasks, broken, err := app.Store.List()
 	if err != nil {
@@ -84,8 +87,27 @@ func (app *App) LoadBoard() (Board, error) {
 		Broken:   broken,
 		Notes:    map[string]string{},
 	}
+	if missing := app.missingTools(); len(missing) > 0 {
+		board.Problems = append(board.Problems, "missing on PATH: "+strings.Join(missing, ", "))
+	}
 	if app.ConfigProblem != "" {
-		board.Problems = append(board.Problems, app.ConfigProblem)
+		board.Problems = append(board.Problems, app.ConfigProblem+" (using defaults)")
+	}
+	for _, task := range tasks {
+		if missing := app.sessionsWithoutTranscript(task); len(missing) > 0 {
+			board.Notes[task.ID] = TranscriptNote(missing)
+		}
 	}
 	return board, nil
+}
+
+// SyncAndLoadBoard refreshes status lines from sessions, then loads the board; a sync
+// failure still shows the board.
+func (app *App) SyncAndLoadBoard() (Board, error) {
+	_, syncErr := app.Sync()
+	board, err := app.LoadBoard()
+	if err == nil && syncErr != nil {
+		board.Problems = append(board.Problems, "sync: "+syncErr.Error())
+	}
+	return board, err
 }

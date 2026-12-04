@@ -27,6 +27,8 @@ const (
 	modeAddNextAction
 	modeAddRepo
 	modeAddStart
+	modeFilter
+	modeConfirmDone
 )
 
 // Model is the home screen's state.
@@ -44,6 +46,7 @@ type Model struct {
 	choiceLabel string
 	targetID    string
 	draft       app.AddRequest
+	filter      string
 	exitMessage string
 }
 
@@ -83,15 +86,26 @@ func runOperation(operation func() (operationFinishedMessage, error)) tea.Cmd {
 	}
 }
 
-// Init loads the board and starts the refresh timer.
+// Init syncs and loads the board and starts the refresh timer.
 func (model Model) Init() tea.Cmd {
-	return tea.Batch(model.loadBoard(), scheduleRefresh())
+	return tea.Batch(model.syncAndLoadBoard(), scheduleRefresh())
 }
 
+// loadBoard re-reads the task folders, after a key that changed state.
 func (model Model) loadBoard() tea.Cmd {
 	application := model.application
 	return func() tea.Msg {
 		board, err := application.LoadBoard()
+		return boardLoadedMessage{board: board, err: err}
+	}
+}
+
+// syncAndLoadBoard also refreshes status lines from linked sessions, on start, every
+// refresh and on r.
+func (model Model) syncAndLoadBoard() tea.Cmd {
+	application := model.application
+	return func() tea.Msg {
+		board, err := application.SyncAndLoadBoard()
 		return boardLoadedMessage{board: board, err: err}
 	}
 }
@@ -115,7 +129,7 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		model.rebuildRows()
 		return model, nil
 	case refreshTickMessage:
-		return model, tea.Batch(model.loadBoard(), scheduleRefresh())
+		return model, tea.Batch(model.syncAndLoadBoard(), scheduleRefresh())
 	case operationFinishedMessage:
 		model.message = message.text
 		if message.err != nil {
@@ -147,8 +161,24 @@ func (model Model) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "k", "up":
 		model.moveCursor(-1)
 	case "r":
-		model.message = ""
-		return model, model.loadBoard()
+		model.message = "refreshing…"
+		return model, model.syncAndLoadBoard()
+	case "/":
+		model.openPromptWithValue(modeFilter, "", "search: ", model.filter)
+	case "esc":
+		if model.filter != "" {
+			model.filter = ""
+			model.rebuildRows()
+		}
+	case "d":
+		if task, ok := model.selected(); ok {
+			model.targetID = task.ID
+			model.openChoice(modeConfirmDone, "done: archive \""+task.Title+"\"? [y]es / [n]o")
+		}
+	case "n":
+		if task, ok := model.selected(); ok {
+			return model, model.toggleNeedsMe(task.ID)
+		}
 	case "p":
 		if task, ok := model.selected(); ok {
 			model.openPrompt(modePark, task.ID, app.ParkPromptLabel)
@@ -192,7 +222,7 @@ func (model *Model) rebuildRows() {
 }
 
 func (model Model) visibleSections() []store.Section {
-	return model.board.Sections
+	return store.Filter(model.board.Sections, model.filter)
 }
 
 func (model Model) selected() (store.Task, bool) {
@@ -213,7 +243,11 @@ func (model Model) View() string {
 	}
 	listLines = scrollWindow(listLines, cursorLine, available)
 	var builder strings.Builder
-	builder.WriteString(headerLine + "\n\n")
+	builder.WriteString(headerLine + "\n")
+	if model.filter != "" {
+		builder.WriteString("search: " + model.filter + "   (esc clears)")
+	}
+	builder.WriteString("\n")
 	for _, line := range listLines {
 		builder.WriteString(model.clip(line) + "\n")
 	}
@@ -242,7 +276,9 @@ func (model Model) listLines() ([]string, int) {
 			rowIndex++
 		}
 	}
-	if len(model.rows) == 0 {
+	if len(model.rows) == 0 && model.filter != "" {
+		lines = append(lines, "no tasks match the search")
+	} else if len(model.rows) == 0 {
 		lines = append(lines, "no open tasks: press a to add one")
 	}
 	if brokenLines := FormatBrokenLines(model.board); len(brokenLines) > 0 {
@@ -257,9 +293,14 @@ func (model Model) listLines() ([]string, int) {
 func (model Model) footerLines() []string {
 	lines := []string{""}
 	if task, ok := model.selected(); ok {
+		due := "-"
+		if task.Due != nil {
+			due = task.Due.Format("01/02/06 15:04")
+		}
 		lines = append(lines,
 			"status: "+valueOrDash(task.StatusLine),
 			"next:   "+valueOrDash(task.NextAction),
+			fmt.Sprintf("due:    %s   priority: %d", due, task.Priority),
 			fmt.Sprintf("id:     %s   kind: %s   dir: %s", task.ID, task.Kind,
 				valueOrDash(task.WorkDir())))
 	}

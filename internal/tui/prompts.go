@@ -20,7 +20,7 @@ var kindKeys = map[string]string{
 
 // isChoiceMode reports whether the prompt takes a single key rather than a line of text.
 func isChoiceMode(mode inputMode) bool {
-	return mode == modeAddKind || mode == modeAddStart
+	return mode == modeAddKind || mode == modeAddStart || mode == modeConfirmDone
 }
 
 func (model *Model) openPrompt(mode inputMode, targetID, label string) {
@@ -52,6 +52,9 @@ func (model Model) handlePromptKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return model.handleChoiceKey(key)
 	}
 	outcome := model.editor.handleKey(key)
+	if model.mode == modeFilter {
+		return model.updateFilter(outcome)
+	}
 	if outcome == editorEditing {
 		return model, nil
 	}
@@ -107,6 +110,13 @@ func (model Model) handleChoiceKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			model.draft.StartInvestigation = pressed == "s"
 			return model.submitAdd()
 		}
+	case modeConfirmDone:
+		model.mode = modeList
+		if pressed != "y" {
+			model.message = "cancelled"
+			return model, nil
+		}
+		return model, model.markDone(model.targetID)
 	}
 	return model, nil
 }
@@ -126,6 +136,46 @@ func (model Model) submitPark() (tea.Model, tea.Cmd) {
 			return operationFinishedMessage{}, err
 		}
 		return operationFinishedMessage{text: app.DescribePark(*task, application.Now())}, nil
+	})
+}
+
+// updateFilter narrows the list as the search is typed; enter keeps it and esc clears it.
+func (model Model) updateFilter(outcome editorOutcome) (tea.Model, tea.Cmd) {
+	model.filter = model.editor.value()
+	switch outcome {
+	case editorCancelled:
+		model.filter = ""
+		model.mode = modeList
+	case editorSubmitted:
+		model.mode = modeList
+	}
+	model.rebuildRows()
+	return model, nil
+}
+
+func (model Model) markDone(id string) tea.Cmd {
+	application := model.application
+	return runOperation(func() (operationFinishedMessage, error) {
+		task, err := application.Done(id)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: app.DescribeDone(*task)}, nil
+	})
+}
+
+func (model Model) toggleNeedsMe(id string) tea.Cmd {
+	application := model.application
+	return runOperation(func() (operationFinishedMessage, error) {
+		task, err := application.ToggleNeedsMe(id)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		state := "no longer needs you"
+		if task.NeedsMe {
+			state = "marked as needing you"
+		}
+		return operationFinishedMessage{text: task.Title + " " + state}, nil
 	})
 }
 

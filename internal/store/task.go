@@ -295,3 +295,38 @@ func (store *Store) Events(id string) ([]Event, error) {
 	}
 	return events, scanner.Err()
 }
+
+// Archive moves a task's folder to archive/<id>; the caller marks it done first.
+func (store *Store) Archive(id string) error {
+	if !idCharacters.MatchString(id) {
+		return fmt.Errorf("invalid task id %q", id)
+	}
+	if err := os.MkdirAll(store.ArchiveDir(), 0o755); err != nil {
+		return err
+	}
+	target := filepath.Join(store.ArchiveDir(), id)
+	if _, err := os.Stat(target); err == nil {
+		return fmt.Errorf("%s is already archived", id)
+	}
+	return os.Rename(store.Dir(id), target)
+}
+
+// ListArchived reads finished tasks, skipping folders that cannot be read.
+func (store *Store) ListArchived() []Task {
+	entries, err := os.ReadDir(store.ArchiveDir())
+	if err != nil {
+		return nil
+	}
+	var tasks []Task
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(store.ArchiveDir(), entry.Name(), "task.json"))
+		if err != nil {
+			continue
+		}
+		var task Task
+		if json.Unmarshal(data, &task) == nil {
+			tasks = append(tasks, task)
+		}
+	}
+	return tasks
+}
