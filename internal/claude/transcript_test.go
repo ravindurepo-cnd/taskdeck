@@ -1,6 +1,7 @@
 package claude_test
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -114,5 +115,29 @@ func TestTailKeepsLastProseMessages(t *testing.T) {
 	}
 	if workDir := claude.WorkDirOf(path); workDir != "/work/repo" {
 		t.Errorf("WorkDirOf = %q", workDir)
+	}
+}
+
+func TestSessionsStartedIn(t *testing.T) {
+	root := t.TempDir()
+	older := claudetest.Write(t, root, "/work/repo-a", "older",
+		claudetest.UserPrompt("one", minutes(1)))
+	newer := claudetest.Write(t, root, "/work/repo-a", "newer",
+		claudetest.UserPrompt("two", minutes(2)))
+	claudetest.Write(t, root, "/work/repo/a", "collides",
+		claudetest.UserPrompt("other dir, same encoded folder", minutes(3)))
+	orphaned := filepath.Join(filepath.Dir(older), "older.orphaned-1-abc.jsonl")
+	if err := os.WriteFile(orphaned, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(older, minutes(1), minutes(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(newer, minutes(2), minutes(2)); err != nil {
+		t.Fatal(err)
+	}
+	sessions := claude.SessionsStartedIn(root, "/work/repo-a")
+	if len(sessions) != 2 || sessions[0].SessionID != "newer" || sessions[1].SessionID != "older" {
+		t.Errorf("sessions = %+v", sessions)
 	}
 }

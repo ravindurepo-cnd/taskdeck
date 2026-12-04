@@ -17,11 +17,13 @@ type ResumeResult struct {
 	AttachCommand string
 }
 
-// windowPlan is what a new task window runs, and where.
+// windowPlan is what a new task window runs, and where; newSessionID is set when the window
+// starts a session that must be linked once the window is open.
 type windowPlan struct {
-	dir         string
-	command     []string
-	description string
+	dir          string
+	command      []string
+	description  string
+	newSessionID string
 }
 
 // Resume brings a task back: it clears a passed wake time, opens the task's tmux window (or
@@ -42,11 +44,15 @@ func (app *App) Resume(ctx context.Context, id string) (ResumeResult, error) {
 		return result, err
 	}
 	if !found {
+		app.LinkNewSessions(*task)
 		plan := app.planWindow(*task)
 		if windowID, err = app.Tmux.OpenWindow(ctx, task.ID, plan.dir, plan.command); err != nil {
 			return result, err
 		}
 		result.Started = plan.description
+		if plan.newSessionID != "" {
+			app.linkStartedSession(task.ID, plan.newSessionID, plan.dir)
+		}
 	}
 	if err := app.Tmux.Select(ctx, windowID); err != nil {
 		return result, err
@@ -67,9 +73,48 @@ func (app *App) Resume(ctx context.Context, id string) (ResumeResult, error) {
 	return result, nil
 }
 
-// planWindow decides what a new task window runs.
+// planWindow decides what a new task window runs: a shell when no session is linked,
+// claude --resume for a short and recent session, and otherwise a new session seeded with
+// the brief.
 func (app *App) planWindow(task store.Task) windowPlan {
-	return windowPlan{dir: app.workDirOrHome(task), description: "shell"}
+	session, found := app.currentSession(task)
+	if !found {
+		return windowPlan{dir: app.workDirOrHome(task), description: "shell"}
+	}
+	dir := sessionDir(task, session.link)
+	if dir == "" {
+		dir = app.workDirOrHome(task)
+	}
+	if app.isResumable(session) {
+		return windowPlan{
+			dir:         dir,
+			command:     app.claudeCommand("--resume", session.link.SessionID),
+			description: "claude --resume " + shortSessionID(session.link.SessionID),
+		}
+	}
+	newSessionID := NewSessionID()
+	return windowPlan{
+		dir:          dir,
+		command:      app.claudeCommand("--session-id", newSessionID, "--", app.seedPrompt(task, session)),
+		description:  "new claude session seeded with the brief",
+		newSessionID: newSessionID,
+	}
+}
+
+// linkStartedSession records a session taskdeck has just started in dir.
+func (app *App) linkStartedSession(taskID, sessionID, dir string) {
+	link := store.SessionLink{SessionID: sessionID, Created: app.Now(), Worktree: dir}
+	if app.Store.LinkSession(taskID, link) == nil {
+		app.logEvent(taskID, "link_session", map[string]any{"session_id": sessionID,
+			"found": "started"})
+	}
+}
+
+func shortSessionID(sessionID string) string {
+	if len(sessionID) > 8 {
+		return sessionID[:8]
+	}
+	return sessionID
 }
 
 func (app *App) workDirOrHome(task store.Task) string {

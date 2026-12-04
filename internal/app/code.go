@@ -116,6 +116,7 @@ func (app *App) startAgent(ctx context.Context, task *store.Task, request AddReq
 	if err != nil {
 		return AddResult{}, err
 	}
+	app.linkStartedSession(task.ID, sessionID, *task.Worktree)
 	if err := app.Tmux.Select(ctx, windowID); err != nil {
 		return AddResult{}, err
 	}

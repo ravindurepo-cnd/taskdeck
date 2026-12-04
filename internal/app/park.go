@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"taskdeck/internal/claude"
 	"taskdeck/internal/store"
 	"taskdeck/internal/timeutil"
 )
@@ -103,36 +102,15 @@ func DescribePark(task store.Task, now time.Time) string {
 }
 
 func (app *App) automaticNote(task store.Task) string {
-	summary, ok := app.latestTranscript(task)
-	if !ok {
+	app.LinkNewSessions(task)
+	session, ok := app.currentSession(task)
+	if !ok || !session.hasTranscript {
 		return ""
 	}
-	if summary.LastAgentText != "" {
-		return summary.LastAgentText
+	if session.summary.LastAgentText != "" {
+		return session.summary.LastAgentText
 	}
-	return summary.LastUserText
-}
-
-// latestTranscript reads the transcript of the task's most recently linked session.
-func (app *App) latestTranscript(task store.Task) (claude.Summary, bool) {
-	link, ok := app.Store.LatestSession(task.ID)
-	if !ok {
-		return claude.Summary{}, false
-	}
-	return app.readTranscript(task, link)
-}
-
-func (app *App) readTranscript(task store.Task, link store.SessionLink) (claude.Summary, bool) {
-	workDir := link.Worktree
-	if workDir == "" {
-		workDir = task.WorkDir()
-	}
-	path, ok := claude.TranscriptPath(app.ClaudeProjectsRoot, workDir, link.SessionID)
-	if !ok {
-		return claude.Summary{}, false
-	}
-	summary, err := claude.Read(path)
-	return summary, err == nil
+	return session.summary.LastUserText
 }
 
 // StatusLineFrom turns a message into a status line of at most StatusLineLimit characters.

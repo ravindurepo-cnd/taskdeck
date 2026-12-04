@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -281,4 +282,38 @@ func isCommandNoise(text string) bool {
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+// SessionFile is a transcript found on disk.
+type SessionFile struct {
+	SessionID string
+	Path      string
+	ModTime   time.Time
+}
+
+// SessionsStartedIn lists transcripts of sessions started in workDir, newest first. A file
+// whose recorded working directory is a different one is skipped, because two directories
+// can encode to the same folder name.
+func SessionsStartedIn(root, workDir string) []SessionFile {
+	matches, _ := filepath.Glob(filepath.Join(ProjectDir(root, workDir), "*.jsonl"))
+	var sessions []SessionFile
+	for _, path := range matches {
+		sessionID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+		if !IsSessionID(sessionID) {
+			continue
+		}
+		recorded := WorkDirOf(path)
+		if recorded != "" && filepath.Clean(recorded) != filepath.Clean(workDir) {
+			continue
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		sessions = append(sessions, SessionFile{SessionID: sessionID, Path: path, ModTime: info.ModTime()})
+	}
+	sort.Slice(sessions, func(first, second int) bool {
+		return sessions[first].ModTime.After(sessions[second].ModTime)
+	})
+	return sessions
 }
