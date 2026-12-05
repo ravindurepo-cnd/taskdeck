@@ -43,7 +43,7 @@ clickable; click a selected row again to open it.
 | `p` | park, with an optional note and wake time (an empty note uses the agent's last message) |
 | `d` | done: archive (asks first; worktree and chat history stay on disk) |
 | `n` | flag or unflag as your move |
-| `l` | link a chat that works on this task from another folder (an Orca workspace, say) |
+| `l` | chats: pick which chat this task opens (its linked chats first, then recent ones; paste a session id to find one) |
 | `a` | new task (a code task creates a branch, worktree and chat) |
 | `i` | import an existing worktree (also the **⇣ Import** button) |
 | `c` | open or close the assistant beside the list (also `Ctrl-b a`); `C` clears it |
@@ -54,9 +54,10 @@ clickable; click a selected row again to open it.
 ## How tasks keep themselves up to date
 
 - **Chats are found automatically** when their agent worked inside the task's worktree, wherever
-  the transcript is stored (a chat that started in a parent folder and moved in counts). A chat
-  that works on the worktree from somewhere else is linked once with **Link chat**, which lists
-  the chats that mention the worktree first.
+  the transcript is stored (a chat that started in a parent folder and moved in counts). To open
+  a particular chat, or one that works on the worktree from somewhere else (an Orca workspace),
+  use **☰ Chats**: it lists the task's chats first, then recent ones that mention the worktree,
+  and the one you pick becomes the task's chat and opens with `claude --resume`.
 - **When an agent finishes a turn**, a small model (Haiku by default) reads the end of the chat
   and fills in the status, the next action and whose move it is. If you must act, you get an
   alert with the next action; if it's waiting on CI or a person, it gets a check-back time.

@@ -27,11 +27,12 @@ type ResumeResult struct {
 // starts a session that must be linked once the window is open, and resumedPath is the
 // transcript of a chat being resumed.
 type windowPlan struct {
-	dir          string
-	command      []string
-	description  string
-	newSessionID string
-	resumedPath  string
+	dir            string
+	command        []string
+	description    string
+	newSessionID   string
+	resumedPath    string
+	resumedSession string
 }
 
 // Resume brings a task back: it clears a passed wake time, opens the task's tmux window (or
@@ -69,7 +70,7 @@ func (app *App) Resume(ctx context.Context, id string) (ResumeResult, error) {
 	if !found {
 		app.LinkNewSessions(*task)
 		plan := app.planWindow(*task)
-		if len(plan.command) > 0 && app.chatOpenElsewhere(ctx, *task, plan) {
+		if len(plan.command) > 0 && app.chatOpenElsewhere(ctx, plan) {
 			return result, fmt.Errorf("%s's chat is open outside this workspace (another terminal or "+
 				"Orca); finish or close it there first, then open it here", task.Title)
 		}
@@ -117,13 +118,34 @@ func (app *App) chatHasEnded(ctx context.Context, task store.Task, windowID stri
 // recentlyActive is how long after its last write a transcript counts as an open chat.
 const recentlyActive = 3 * time.Minute
 
-// chatOpenElsewhere reports whether starting this plan would put a second agent on a chat:
-// a claude already works in the worktree, or the chat being resumed was written moments ago.
-func (app *App) chatOpenElsewhere(ctx context.Context, task store.Task, plan windowPlan) bool {
-	if task.WorkDir() != "" && app.isClaudeRunningIn(ctx, task.WorkDir()) {
-		return true
+// chatOpenElsewhere reports whether resuming would put a second agent on the same chat: a
+// running process carries the chat's session id (a terminal, Orca, an older taskdeck window,
+// or a Claude Code background session), or its transcript was written moments ago. Other
+// chats running in the same folder do not count.
+func (app *App) chatOpenElsewhere(ctx context.Context, plan windowPlan) bool {
+	if plan.resumedSession == "" {
+		return false
 	}
-	return plan.resumedPath != "" && app.isTranscriptRecent(plan.resumedPath)
+	return app.isSessionRunning(ctx, plan.resumedSession) || app.isTranscriptRecent(plan.resumedPath)
+}
+
+// isSessionRunning looks for the session id in the arguments of running processes: claude
+// --resume <id> or --session-id <id>, or a background session's <short id>.sock.
+func (app *App) isSessionRunning(ctx context.Context, sessionID string) bool {
+	output, err := app.Runner.Run(ctx, runner.Command{Name: "ps", Arguments: []string{"-A", "-o", "args="}})
+	if err != nil {
+		return false
+	}
+	backgroundSocket := "/" + shortSessionID(sessionID) + ".sock"
+	for _, line := range strings.Split(output, "\n") {
+		if !strings.Contains(line, "claude") {
+			continue
+		}
+		if strings.Contains(line, sessionID) || strings.Contains(line, backgroundSocket) {
+			return true
+		}
+	}
+	return false
 }
 
 func (app *App) isTranscriptRecent(path string) bool {
@@ -175,16 +197,18 @@ func (app *App) planWindow(task store.Task) windowPlan {
 		}
 		return windowPlan{dir: app.workDirOrHome(task), description: "shell"}
 	}
-	if app.isResumable(session) {
+	isPicked := task.ChatSession != "" && task.ChatSession == session.link.SessionID && session.hasTranscript
+	if isPicked || app.isResumable(session) {
 		dir := sessionDir(task, session.link)
 		if dir == "" {
 			dir = app.workDirOrHome(task)
 		}
 		return windowPlan{
-			dir:         dir,
-			command:     app.claudeCommand("--resume", session.link.SessionID),
-			description: "claude --resume " + shortSessionID(session.link.SessionID),
-			resumedPath: session.transcriptPath,
+			dir:            dir,
+			command:        app.claudeCommand("--resume", session.link.SessionID),
+			description:    "claude --resume " + shortSessionID(session.link.SessionID),
+			resumedPath:    session.transcriptPath,
+			resumedSession: session.link.SessionID,
 		}
 	}
 	return app.freshChatPlan(task, session)

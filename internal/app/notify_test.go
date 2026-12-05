@@ -29,12 +29,8 @@ func TestRefreshNotifiesOnceWhenAnAgentStartsWaiting(t *testing.T) {
 	claudetest.Write(t, application.ClaudeProjectsRoot, worktree, "session-1",
 		claudetest.UserPrompt("fix it", testNow.Add(-2*time.Minute)),
 		claudetest.AgentText("Fixed. Should I also add jitter?", testNow.Add(-time.Minute), "end_turn"))
-	if _, err := application.RefreshHome(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := application.RefreshHome(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	refreshAndWait(t, application)
+	refreshAndWait(t, application)
 	if len(*sent) != 1 || (*sent)[0].Subtitle != "Retry logic: your move" ||
 		(*sent)[0].Body != "Fixed. Should I also add jitter?" {
 		t.Fatalf("sent = %+v", *sent)
@@ -46,9 +42,7 @@ func TestRefreshNotifiesOnceWhenAnAgentStartsWaiting(t *testing.T) {
 	flagged := loadTask(t, reopened, task.ID)
 	flagged.NeedsMe = false
 	_ = reopened.Store.Save(flagged)
-	if _, err := reopened.RefreshHome(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	refreshAndWait(t, reopened)
 	if len(*resent) != 0 {
 		t.Errorf("a restart re-sent %+v", *resent)
 	}

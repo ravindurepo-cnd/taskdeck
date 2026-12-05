@@ -263,7 +263,7 @@ func (model Model) openLinkChat(task store.Task) (tea.Model, tea.Cmd) {
 	model.form = linkChatForm(task, model.height)
 	application := model.application
 	return model, func() tea.Msg {
-		choices, err := application.ChatsToLink(task.ID)
+		choices, err := application.ChatsForTask(task.ID)
 		return chatsListedMessage{taskID: task.ID, choices: choices, err: err}
 	}
 }
@@ -286,13 +286,18 @@ func (model *Model) showLinkableChats(message chatsListedMessage) {
 			title = "untitled chat " + shortSessionID(choice.Chat.SessionID)
 		}
 		detail := choice.Chat.ModTime.Local().Format("01/02/06 15:04")
-		if choice.Mentions > 0 {
+		switch {
+		case choice.Current:
+			detail = "● current · " + detail
+		case choice.Linked:
+			detail = "linked · " + detail
+		case choice.Mentions > 0:
 			detail = fmt.Sprintf("★ %d · %s", choice.Mentions, choice.Chat.ModTime.Local().Format("01/02/06"))
 		}
 		items = append(items, listItem{value: choice.Chat.SessionID, label: title, detail: detail,
 			footnote: "in " + tildePath(choice.Chat.ResumeDir) + mentionNote(choice.Mentions)})
 	}
-	list.setItems(items, "No recent chats to link.")
+	list.setItems(items, "No chats found.")
 }
 
 func mentionNote(mentions int) string {
@@ -309,7 +314,7 @@ func shortSessionID(sessionID string) string {
 	return sessionID
 }
 
-// submitLinkChat links the chosen chat to the task.
+// submitLinkChat makes the chosen chat the task's chat and opens it.
 func (model Model) submitLinkChat(current *form) (tea.Model, tea.Cmd) {
 	item, ok := current.field("chat").list.selectedItem()
 	if !ok {
@@ -317,14 +322,19 @@ func (model Model) submitLinkChat(current *form) (tea.Model, tea.Cmd) {
 		return model, nil
 	}
 	model.form = nil
+	model.message = "opening “" + item.label + "”…"
 	application := model.application
 	targetID := current.targetID
 	return model, runOperation(func() (operationFinishedMessage, error) {
-		task, err := application.LinkChatToTask(targetID, item.value)
+		result, err := application.OpenChat(context.Background(), targetID, item.value)
 		if err != nil {
 			return operationFinishedMessage{}, err
 		}
-		return operationFinishedMessage{text: "linked “" + item.label + "” to " + task.Title, selectID: task.ID}, nil
+		text := "opened “" + item.label + "”"
+		if result.AttachCommand != "" {
+			text = result.Message
+		}
+		return operationFinishedMessage{text: text, selectID: targetID, quit: result.AttachCommand != ""}, nil
 	})
 }
 

@@ -54,6 +54,7 @@ type Task struct {
 	Repo        *string    `json:"repo"`
 	WaitingOn   string     `json:"waiting_on,omitempty"`
 	AgentState  string     `json:"agent_state,omitempty"`
+	ChatSession string     `json:"chat_session,omitempty"`
 }
 
 // Agent states sync records from a task's chat.

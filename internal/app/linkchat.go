@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -16,6 +18,8 @@ const linkableChatAge = 14 * 24 * time.Hour
 type ChatChoice struct {
 	Chat     claude.ChatInfo
 	Mentions int
+	Linked   bool
+	Current  bool
 }
 
 // ChatsToLink lists recent chats not linked to the task yet. When the task has a folder,
@@ -72,4 +76,79 @@ func (app *App) LinkChatToTask(taskID, sessionID string) (*store.Task, error) {
 		_ = app.Store.Save(task)
 	}
 	return task, nil
+}
+
+// ChatsForTask lists the task's linked chats first (newest first, the one it opens marked
+// Current), then the other recent chats Link chat would offer.
+func (app *App) ChatsForTask(taskID string) ([]ChatChoice, error) {
+	task, err := app.Store.Load(taskID)
+	if err != nil {
+		return nil, err
+	}
+	current, hasCurrent := app.currentSession(*task)
+	links, _ := app.Store.Sessions(task.ID)
+	index := app.refreshedChatIndex()
+	var linked []ChatChoice
+	for _, link := range links {
+		chat, found := index.Get(link.SessionID)
+		if !found {
+			continue
+		}
+		linked = append(linked, ChatChoice{Chat: chat, Linked: true,
+			Current: hasCurrent && current.link.SessionID == link.SessionID})
+	}
+	sort.SliceStable(linked, func(first, second int) bool {
+		return linked[first].Chat.ModTime.After(linked[second].Chat.ModTime)
+	})
+	others, err := app.ChatsToLink(taskID)
+	return append(linked, others...), err
+}
+
+// OpenChat makes the chosen chat the task's chat, linking it first if needed, and opens it.
+// When the task's window already runs another chat, that chat is replaced, unless its agent
+// is working.
+func (app *App) OpenChat(ctx context.Context, taskID, sessionID string) (ResumeResult, error) {
+	task, err := app.Store.Load(taskID)
+	if err != nil {
+		return ResumeResult{}, err
+	}
+	chat, found := app.refreshedChatIndex().Get(sessionID)
+	if !found {
+		return ResumeResult{}, errors.New("that chat is no longer on disk")
+	}
+	links, _ := app.Store.Sessions(task.ID)
+	isLinked := false
+	for _, link := range links {
+		isLinked = isLinked || link.SessionID == sessionID
+	}
+	if !isLinked {
+		if err := app.linkChat(task.ID, chat, "picked"); err != nil {
+			return ResumeResult{}, err
+		}
+	}
+	previous, hadPrevious := app.currentSession(*task)
+	task.ChatSession = sessionID
+	if err := app.Store.Save(task); err != nil {
+		return ResumeResult{}, err
+	}
+	windowID, hasWindow, err := app.Tmux.FindWindow(ctx, task.ID)
+	if err != nil {
+		return ResumeResult{}, err
+	}
+	isSwitching := hasWindow && (!hadPrevious || previous.link.SessionID != sessionID)
+	if !isSwitching || app.chatHasEnded(ctx, *task, windowID) {
+		return app.Resume(ctx, task.ID)
+	}
+	if task.AgentState == store.AgentWorking {
+		return ResumeResult{}, errors.New("the agent in this task's window is still working; let it finish " +
+			"(or /exit it), then pick the chat again")
+	}
+	plan := app.planWindow(*task)
+	if app.chatOpenElsewhere(ctx, plan) {
+		return ResumeResult{}, fmt.Errorf("that chat is open outside this workspace; close it there first")
+	}
+	if err := app.Tmux.RespawnWindow(ctx, windowID, plan.dir, plan.command); err != nil {
+		return ResumeResult{}, err
+	}
+	return app.Resume(ctx, task.ID)
 }

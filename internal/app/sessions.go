@@ -61,12 +61,18 @@ func (app *App) refreshedChatIndex() *claude.ChatIndex {
 	return app.chatIndex
 }
 
-// currentSession is the linked session whose transcript changed most recently; sessions
-// without a transcript count by when they were linked.
+// currentSession is the chat the user picked for the task, when it is still linked, and
+// otherwise the linked session whose transcript changed most recently (sessions without a
+// transcript count by when they were linked).
 func (app *App) currentSession(task store.Task) (linkedSession, bool) {
 	links, err := app.Store.Sessions(task.ID)
 	if err != nil || len(links) == 0 {
 		return linkedSession{}, false
+	}
+	for _, link := range links {
+		if task.ChatSession != "" && link.SessionID == task.ChatSession {
+			return app.describeSession(task, link), true
+		}
 	}
 	var best linkedSession
 	var bestTime time.Time

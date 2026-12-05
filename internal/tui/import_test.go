@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -161,11 +162,13 @@ func TestLinkChatDialog(t *testing.T) {
 	if err := application.Store.Create(task, testNow); err != nil {
 		t.Fatal(err)
 	}
-	claudetest.Write(t, application.ClaudeProjectsRoot, "/orca/workspace", "orca-chat",
+	transcript := claudetest.Write(t, application.ClaudeProjectsRoot, "/orca/workspace", "orca-chat",
 		claudetest.UserPrompt("tests in "+worktree, testNow.Add(-time.Hour)),
 		claudetest.AgentText("Release the hold on CircleCI?", testNow.Add(-time.Hour), "end_turn"))
+	quiet := time.Now().Add(-10 * time.Minute)
+	_ = os.Chtimes(transcript, quiet, quiet)
 	model := press(t, openModel(application), key("l"))
-	if view := plainView(model); !strings.Contains(view, "Link a chat") || !strings.Contains(view, "★ 1 ·") {
+	if view := plainView(model); !strings.Contains(view, "Open a chat") || !strings.Contains(view, "★ 1 ·") {
 		t.Fatalf("dialog:\n%s", view)
 	}
 	model = press(t, model, key("enter"))
@@ -173,7 +176,10 @@ func TestLinkChatDialog(t *testing.T) {
 	if len(links) != 1 || links[0].SessionID != "orca-chat" {
 		t.Errorf("links = %+v", links)
 	}
-	if !strings.Contains(plainView(model), "linked “untitled chat orca-cha” to Routes") {
-		t.Errorf("view:\n%s", plainView(model))
+	if picked, _ := application.Store.Load(task.ID); picked.ChatSession != "orca-chat" {
+		t.Errorf("chat not picked: %+v", picked)
+	}
+	if !strings.Contains(model.ExitMessage(), "attach-session") {
+		t.Errorf("exit message = %q", model.ExitMessage())
 	}
 }

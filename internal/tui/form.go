@@ -406,19 +406,19 @@ func importForm(repo string, screenHeight int) *form {
 	}
 }
 
-// linkChatForm lists recent chats to link to a task; the list fills in once the chats have
-// been searched for mentions of the task's folder.
+// linkChatForm lists the task's chats and other recent ones; the chosen chat becomes the
+// task's chat (linked if it was not) and opens. The list fills in once recent chats have been
+// searched for mentions of the task's folder.
 func linkChatForm(task store.Task, screenHeight int) *form {
 	chats := &formField{key: "chat", label: "Chat", kind: fieldList,
-		list: newListState(max(3, min(10, screenHeight-22)), "type to search titles and folders")}
-	chats.list.status = "Looking through your recent chats…"
-	subtitle := "Pick the chat that works on " + task.Title + "; its agent then updates this task."
+		list: newListState(max(3, min(10, screenHeight-22)), "search titles and folders, or paste a session id")}
+	chats.list.status = "Looking through your chats…"
 	return &form{
 		kind:        formLinkChat,
-		title:       "Link a chat",
-		subtitle:    subtitle,
+		title:       "Open a chat",
+		subtitle:    "Pick the chat for " + task.Title + ". It becomes this task's chat and opens.",
 		fields:      []*formField{chats},
-		submitLabel: "⇄ Link",
+		submitLabel: "▶ Open",
 		targetID:    task.ID,
 	}
 }
