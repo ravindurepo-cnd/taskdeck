@@ -47,6 +47,19 @@ func (app *App) Resume(ctx context.Context, id string) (ResumeResult, error) {
 	if err != nil {
 		return result, err
 	}
+	if found && app.chatHasEnded(ctx, *task) {
+		app.LinkNewSessions(*task)
+		plan := app.planWindow(*task)
+		if len(plan.command) > 0 {
+			if err := app.Tmux.RespawnWindow(ctx, windowID, plan.dir, plan.command); err != nil {
+				return result, err
+			}
+			result.Started = plan.description
+			if plan.newSessionID != "" {
+				app.linkStartedSession(task.ID, plan.newSessionID, plan.dir)
+			}
+		}
+	}
 	if !found {
 		app.LinkNewSessions(*task)
 		plan := app.planWindow(*task)
@@ -79,6 +92,12 @@ func (app *App) Resume(ctx context.Context, id string) (ResumeResult, error) {
 			task.Title, app.Config.TmuxSession, task.ID, result.AttachCommand)
 	}
 	return result, nil
+}
+
+// chatHasEnded reports whether a code task's window is open but no claude runs in its
+// folder any more (after /exit or a crash), so only a shell is left in it.
+func (app *App) chatHasEnded(ctx context.Context, task store.Task) bool {
+	return task.Kind == store.KindCode && task.WorkDir() != "" && !app.isClaudeRunningIn(ctx, task.WorkDir())
 }
 
 // planWindow decides what a new task window runs: a shell when no session is linked,

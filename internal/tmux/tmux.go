@@ -230,6 +230,13 @@ func (client Client) Select(ctx context.Context, windowID string) error {
 	return nil
 }
 
+// RespawnWindow replaces what runs in a window (a shell left behind by an ended chat) with
+// command, in dir.
+func (client Client) RespawnWindow(ctx context.Context, windowID, dir string, command []string) error {
+	_, err := client.run(ctx, append([]string{"respawn-pane", "-k", "-t", windowID, "-c", dir}, command...)...)
+	return err
+}
+
 // KillWindow closes a window and whatever runs in it.
 func (client Client) KillWindow(ctx context.Context, windowID string) error {
 	_, err := client.run(ctx, "kill-window", "-t", windowID)

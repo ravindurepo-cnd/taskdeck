@@ -170,3 +170,37 @@ func TestResumeRefusesWhenTheChatIsOpenElsewhere(t *testing.T) {
 		t.Error("task unparked although nothing opened")
 	}
 }
+
+func TestResumeRestartsAChatThatWasExited(t *testing.T) {
+	for _, claudeRunning := range []bool{false, true} {
+		application := newTestApp(t)
+		task, worktree := codeTaskWithSession(t, application, "session-1")
+		claudetest.Write(t, application.ClaudeProjectsRoot, worktree, "session-1",
+			claudetest.UserPrompt("go", testNow.Add(-time.Hour)))
+		server := newFakeTmuxServer()
+		server.sessionExists = true
+		server.windows[task.ID] = "@4"
+		fakeRunnerOf(application).Respond = func(command runner.Command) (string, error) {
+			if command.Name == "lsof" && claudeRunning {
+				return "p77\nn" + worktree + "\n", nil
+			}
+			return server.respond(command)
+		}
+		result, err := application.Resume(context.Background(), task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		respawn, respawned := fakeRunnerOf(application).Find("tmux -L taskdeck respawn-pane -k -t @4 -c " + worktree)
+		switch {
+		case claudeRunning && respawned:
+			t.Error("a running chat was restarted")
+		case !claudeRunning && (!respawned || !strings.HasSuffix(respawn.String(), "--resume session-1")):
+			t.Errorf("ended chat not restarted: %v", fakeRunnerOf(application).CommandLines())
+		case !claudeRunning && !strings.HasPrefix(result.Started, "claude --resume"):
+			t.Errorf("started = %q", result.Started)
+		}
+		if _, opened := fakeRunnerOf(application).Find("tmux -L taskdeck new-"); opened {
+			t.Error("a second window was opened")
+		}
+	}
+}
