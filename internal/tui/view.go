@@ -1,0 +1,396 @@
+package tui
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"taskdeck/internal/store"
+)
+
+// wideLayoutWidth is the narrowest terminal that shows the card beside the list.
+const wideLayoutWidth = 100
+
+const cardLabelWidth = 9
+
+// View renders the screen; while a dialog is open the home screen is dimmed behind it.
+func (model Model) View() string {
+	header := model.renderHeader(model.width)
+	footer := model.renderFooter(model.width)
+	bodyHeight := max(4, model.height-lipgloss.Height(header)-lipgloss.Height(footer))
+	screen := lipgloss.JoinVertical(lipgloss.Left, header, model.renderBody(model.width, bodyHeight), footer)
+	if model.form != nil {
+		screen = overlayCentered(screen, model.form.render(model.width, model.zones.Mark), model.width)
+	}
+	return model.zones.Scan(screen)
+}
+
+// renderHeader is the brand, either the group counts or the search box, and the New task
+// and Search buttons on the right.
+func (model Model) renderHeader(width int) string {
+	brand := lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("◆ taskdeck")
+	middle := model.renderCounts()
+	if model.searching || model.filter != "" {
+		middle = renderInputBox("⌕ "+model.search.render(30, model.searching), 38, model.searching)
+	}
+	left := lipgloss.JoinHorizontal(lipgloss.Center, " ", brand, "    ", middle)
+	buttons := lipgloss.JoinHorizontal(lipgloss.Top,
+		model.zones.Mark("btn:new", renderButton("+ New task", buttonPrimary)), " ",
+		model.zones.Mark("btn:search", renderButton("⌕ Search", buttonSecondary)), " ")
+	gap := max(1, width-lipgloss.Width(left)-lipgloss.Width(buttons))
+	return lipgloss.JoinHorizontal(lipgloss.Center, left, strings.Repeat(" ", gap), buttons)
+}
+
+func (model Model) renderCounts() string {
+	counts := map[store.Group]int{}
+	for _, section := range model.board.Sections {
+		counts[section.Group] = len(section.Tasks)
+	}
+	dot := func(color lipgloss.AdaptiveColor, text string) string {
+		return lipgloss.NewStyle().Foreground(color).Render("●") + " " + styleMuted.Render(text)
+	}
+	return strings.Join([]string{
+		dot(colorYourMove, fmt.Sprintf("%d need you", counts[store.GroupNeedsYou])),
+		dot(colorRunning, fmt.Sprintf("%d in progress", counts[store.GroupInProgress])),
+		dot(colorParked, fmt.Sprintf("%d parked", counts[store.GroupParked])),
+	}, "   ")
+}
+
+// renderBody puts the card beside the list on wide terminals and under it otherwise.
+func (model Model) renderBody(width, height int) string {
+	if width >= wideLayoutWidth {
+		listWidth := max(46, width*56/100)
+		cardWidth := width - listWidth - 1
+		return lipgloss.JoinHorizontal(lipgloss.Top,
+			model.renderList(listWidth, height), " ", model.renderCard(cardWidth, height))
+	}
+	listHeight := max(5, height*55/100)
+	return lipgloss.JoinVertical(lipgloss.Left,
+		model.renderList(width, listHeight), model.renderCard(width, height-listHeight))
+}
+
+// renderList is the grouped task list, scrolled so the selection stays in view.
+func (model Model) renderList(width, height int) string {
+	var lines []string
+	selectedLine := 0
+	rowIndex := 0
+	titleWidth := model.titleColumnWidth(width)
+	for _, section := range model.visibleSections() {
+		if len(section.Tasks) == 0 {
+			continue
+		}
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
+		labelColor := reasonColor(store.RankedTask{Group: section.Group, Reason: "waiting on you"})
+		lines = append(lines, "  "+styleLabel.Foreground(labelColor).Render(section.Group.Title())+
+			styleMuted.Render(fmt.Sprintf(" · %d", len(section.Tasks))))
+		for _, ranked := range section.Tasks {
+			isSelected := rowIndex == model.cursor
+			if isSelected {
+				selectedLine = len(lines)
+			}
+			row := model.renderRow(ranked, width, titleWidth, isSelected)
+			lines = append(lines, model.zones.Mark("row:"+ranked.Task.ID, row))
+			rowIndex++
+		}
+	}
+	if len(model.rows) == 0 {
+		message := "No tasks yet. Press a or click + New task."
+		if model.filter != "" {
+			message = "No tasks match “" + model.filter + "”. Press esc to clear the search."
+		}
+		lines = append(lines, "", "  "+styleMuted.Render(message))
+	}
+	lines = append(lines, model.renderBrokenLines()...)
+	return lipgloss.NewStyle().Width(width).Height(height).
+		Render(strings.Join(scrollWindow(lines, selectedLine, height), "\n"))
+}
+
+// titleColumnWidth fits the longest visible title, within limits, so the hints after the
+// titles start in one column.
+func (model Model) titleColumnWidth(listWidth int) int {
+	longest := 0
+	for _, ranked := range model.rows {
+		longest = max(longest, lipgloss.Width(oneLine(ranked.Task.Title)))
+	}
+	return max(14, min(longest, listWidth*2/5))
+}
+
+// renderRow is one task: selection bar, kind, title, a muted hint of what is next, and the
+// coloured reason it sits in its group.
+func (model Model) renderRow(ranked store.RankedTask, width, titleWidth int, selected bool) string {
+	var background lipgloss.TerminalColor
+	if selected {
+		background = colorSelected
+	}
+	paint := func(style lipgloss.Style, text string) string {
+		if background != nil {
+			style = style.Background(background)
+		}
+		return style.Render(text)
+	}
+	marker := paint(lipgloss.NewStyle(), "  ")
+	if selected {
+		marker = paint(styleAccent.Bold(true), "▌ ")
+	}
+	reasonText := paint(lipgloss.NewStyle().Foreground(reasonColor(ranked)), ranked.Reason+" ")
+	if note := model.board.Notes[ranked.Task.ID]; note != "" {
+		reasonText = paint(lipgloss.NewStyle().Foreground(colorAttention), "⚠ ") + reasonText
+	}
+	kind := renderKindTag(ranked.Task.Kind, background)
+	room := width - lipgloss.Width(marker) - lipgloss.Width(kind) - lipgloss.Width(reasonText) - 2
+	title := truncateText(oneLine(ranked.Task.Title), min(titleWidth, room))
+	middle := paint(styleText, title)
+	hint := ranked.Task.NextAction
+	if hint == "" {
+		hint = ranked.Task.StatusLine
+	}
+	padding := max(0, min(titleWidth, room)-lipgloss.Width(title))
+	if remaining := room - lipgloss.Width(title) - padding - 2; hint != "" && remaining > 6 {
+		middle += paint(styleMuted, strings.Repeat(" ", padding+2)+truncateText(oneLine(hint), remaining))
+	}
+	gap := max(1, width-lipgloss.Width(marker)-lipgloss.Width(kind)-lipgloss.Width(middle)-lipgloss.Width(reasonText))
+	return marker + kind + middle + paint(lipgloss.NewStyle(), strings.Repeat(" ", gap)) + reasonText
+}
+
+func (model Model) renderBrokenLines() []string {
+	var problems []string
+	for _, problem := range model.board.Problems {
+		problems = append(problems, problem)
+	}
+	for _, broken := range model.board.Broken {
+		problems = append(problems, broken.ID+": "+broken.Reason)
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	lines := []string{"", "  " + lipgloss.NewStyle().Foreground(colorYourMove).Bold(true).Render("BROKEN") +
+		styleMuted.Render(fmt.Sprintf(" · %d", len(problems)))}
+	for _, problem := range problems {
+		lines = append(lines, "  "+styleError.Render("! "+problem))
+	}
+	return lines
+}
+
+// renderCard is the selected task: why it is where it is, its details, recent activity and
+// boxed buttons for everything that can be done to it.
+func (model Model) renderCard(width, height int) string {
+	ranked, ok := model.selectedRanked()
+	if !ok || height < 6 {
+		return ""
+	}
+	innerWidth := width - 6
+	sections := model.cardSections(ranked, innerWidth)
+	card := renderCardFrame(sections, width)
+	for lipgloss.Height(card) > height && len(sections) > 2 {
+		sections = append(sections[:len(sections)-2], sections[len(sections)-1])
+		card = renderCardFrame(sections, width)
+	}
+	return card
+}
+
+func renderCardFrame(sections []string, width int) string {
+	return lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colorFaint).
+		Padding(1, 2).Width(width - 2).Render(strings.Join(sections, "\n\n"))
+}
+
+// cardSections are the card's blocks in priority order; the last is always the buttons,
+// and the ones before it are dropped first when the card does not fit.
+func (model Model) cardSections(ranked store.RankedTask, innerWidth int) []string {
+	task := ranked.Task
+	kind := renderKindTag(task.Kind, nil)
+	title := styleTitle.Render(truncateText(oneLine(task.Title), innerWidth-lipgloss.Width(kind)-1))
+	headline := lipgloss.JoinHorizontal(lipgloss.Top, title,
+		strings.Repeat(" ", max(1, innerWidth-lipgloss.Width(title)-lipgloss.Width(kind))), kind)
+	why := lipgloss.NewStyle().Foreground(reasonColor(ranked)).Render(whyText(ranked))
+	details := []string{
+		cardField("Status", valueOrDash(task.StatusLine), innerWidth),
+		cardField("Next", valueOrDash(task.NextAction), innerWidth),
+		cardField("Due", formatDue(task)+styleMuted.Render("   Priority ")+styleText.Render(priorityName(task.Priority)), innerWidth),
+	}
+	if task.Worktree != nil {
+		details = append(details, cardField("Where",
+			truncatePathFromLeft(tildePath(*task.Worktree), innerWidth-cardLabelWidth), innerWidth))
+	}
+	if note := model.board.Notes[task.ID]; note != "" {
+		details = append(details, lipgloss.NewStyle().Foreground(colorAttention).Render("⚠ "+note))
+	}
+	sections := []string{headline + "\n" + why, strings.Join(details, "\n")}
+	if recent := model.renderRecent(innerWidth); recent != "" {
+		sections = append(sections, recent)
+	}
+	main, more := model.cardButtons(task)
+	return append(sections, lipgloss.JoinVertical(lipgloss.Left,
+		flowButtons(main, innerWidth), flowButtons(more, innerWidth)))
+}
+
+func (model Model) renderRecent(innerWidth int) string {
+	if len(model.activity) == 0 {
+		return ""
+	}
+	lines := []string{styleLabel.Render("Recent")}
+	for _, activity := range model.activity {
+		stamp := styleMuted.Render(activity.Time.Format("01/02/06 15:04") + "  ")
+		lines = append(lines, stamp+styleText.Render(truncateText(oneLine(activity.Text), innerWidth-lipgloss.Width(stamp))))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// cardButtons lists the actions on a task in two rows: the main ones (the primary is what
+// Enter does) and the housekeeping ones.
+func (model Model) cardButtons(task store.Task) ([]string, []string) {
+	needsLabel := "⚑ Needs me"
+	if task.NeedsMe {
+		needsLabel = "⚑ Unflag"
+	}
+	type button struct {
+		action  string
+		label   string
+		variant buttonVariant
+	}
+	main := []button{{"update", "✎ Update", buttonPrimary}, {"needs", needsLabel, buttonSecondary}}
+	if task.Kind == store.KindCode {
+		main = []button{{"open", "▶ Open chat", buttonPrimary}, {"update", "✎ Update", buttonSecondary},
+			{"needs", needsLabel, buttonSecondary}}
+	}
+	more := []button{{"edit", "✐ Edit", buttonSecondary}, {"park", "⏸ Park", buttonSecondary},
+		{"done", "✓ Done", buttonSecondary}}
+	render := func(buttons []button) []string {
+		var rendered []string
+		for _, entry := range buttons {
+			rendered = append(rendered, model.zones.Mark("btn:"+entry.action, renderButton(entry.label, entry.variant)))
+		}
+		return rendered
+	}
+	return render(main), render(more)
+}
+
+func cardField(label, value string, innerWidth int) string {
+	return lipgloss.JoinHorizontal(lipgloss.Top,
+		styleMuted.Width(cardLabelWidth).Render(label),
+		styleText.Width(innerWidth-cardLabelWidth).Render(value))
+}
+
+// whyText says in plain words why the task sits in its group.
+func whyText(ranked store.RankedTask) string {
+	reason := ranked.Reason
+	isCode := ranked.Task.Kind == store.KindCode && ranked.Task.Worktree != nil
+	switch ranked.Group {
+	case store.GroupNeedsYou:
+		switch {
+		case strings.HasPrefix(reason, "waiting on you") && isCode:
+			return "Your move · the agent is waiting for you"
+		case strings.HasPrefix(reason, "waiting on you"):
+			return "Your move"
+		case strings.HasPrefix(reason, "untouched"):
+			return "Needs a look · " + strings.Replace(reason, "untouched", "untouched for", 1)
+		default:
+			return "Back on your list · " + reason
+		}
+	case store.GroupInProgress:
+		if isCode {
+			return "Agent working · " + strings.TrimPrefix(reason, "agent working, ")
+		}
+		return "Waiting on others · " + reason
+	default:
+		if strings.HasPrefix(reason, "wakes ") {
+			return "Parked · back " + strings.TrimPrefix(reason, "wakes ")
+		}
+		return "Parked · until you resume it"
+	}
+}
+
+// renderFooter shows the last outcome when there is one, and the keys otherwise.
+func (model Model) renderFooter(width int) string {
+	if model.message != "" {
+		style, icon := styleSuccess, "✓ "
+		if model.messageIsError {
+			style, icon = styleError, "! "
+		}
+		return " " + truncateText(style.Render(icon+oneLine(model.message)), width-2)
+	}
+	hints := [][2]string{{"↑↓", "move"}, {"⏎", "open"}, {"u", "update"}, {"e", "edit"}, {"p", "park"},
+		{"d", "done"}, {"n", "needs me"}, {"a", "new"}, {"/", "search"}, {"q", "leave"}}
+	switch {
+	case model.form != nil:
+		hints = [][2]string{{"tab", "next field"}, {"⏎", "save"}, {"esc", "cancel"}}
+	case model.searching:
+		hints = [][2]string{{"type", "to filter"}, {"⏎", "keep"}, {"esc", "clear"}}
+	}
+	var parts []string
+	for _, hint := range hints {
+		parts = append(parts, styleText.Bold(true).Render(hint[0])+" "+styleMuted.Render(hint[1]))
+	}
+	return " " + truncateText(strings.Join(parts, "  "), width-2)
+}
+
+// overlayCentered draws foreground in the middle of background, which is dimmed to plain
+// faint text so the dialog stands out and nothing behind it can be clicked.
+func overlayCentered(background, foreground string, width int) string {
+	backgroundLines := strings.Split(background, "\n")
+	for index, line := range backgroundLines {
+		backgroundLines[index] = ansi.Strip(line)
+	}
+	foregroundLines := strings.Split(foreground, "\n")
+	foregroundWidth := lipgloss.Width(foreground)
+	top := max(0, (len(backgroundLines)-len(foregroundLines))/2)
+	left := max(0, (width-foregroundWidth)/2)
+	for index, line := range backgroundLines {
+		offset := index - top
+		if offset < 0 || offset >= len(foregroundLines) {
+			backgroundLines[index] = styleFaint.Render(line)
+			continue
+		}
+		before := ansi.Truncate(line, left, "")
+		before += strings.Repeat(" ", left-ansi.StringWidth(before))
+		after := ansi.TruncateLeft(line, left+foregroundWidth, "")
+		backgroundLines[index] = styleFaint.Render(before) + foregroundLines[offset] + styleFaint.Render(after)
+	}
+	return strings.Join(backgroundLines, "\n")
+}
+
+func scrollWindow(lines []string, focusLine, height int) []string {
+	if height <= 0 || len(lines) <= height {
+		return lines
+	}
+	start := max(0, min(focusLine-height/3, len(lines)-height))
+	return lines[start : start+height]
+}
+
+func priorityName(priority int) string {
+	switch priority {
+	case 1:
+		return "High"
+	case 0, 2:
+		return "Normal"
+	case 3:
+		return "Low"
+	}
+	return fmt.Sprintf("P%d", priority)
+}
+
+// truncatePathFromLeft keeps the end of a path, which names the worktree, when it is too long.
+func truncatePathFromLeft(path string, width int) string {
+	if ansi.StringWidth(path) <= width || width < 2 {
+		return path
+	}
+	return "…" + ansi.TruncateLeft(path, ansi.StringWidth(path)-width+1, "")
+}
+
+func tildePath(path string) string {
+	if userHome, err := os.UserHomeDir(); err == nil && strings.HasPrefix(path, userHome) {
+		return "~" + strings.TrimPrefix(path, userHome)
+	}
+	return path
+}
+
+func valueOrDash(value string) string {
+	if value == "" {
+		return "—"
+	}
+	return value
+}

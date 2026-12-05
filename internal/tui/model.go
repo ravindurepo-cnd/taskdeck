@@ -1,65 +1,63 @@
-// Package tui is taskdeck's home screen, built on bubbletea.
+// Package tui is taskdeck's home screen, built on bubbletea and lipgloss. Every action has a
+// key and a clickable button.
 package tui
 
 import (
 	"context"
-	"fmt"
-	"strings"
+	"strconv"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	zone "github.com/lrstanley/bubblezone"
 
 	"taskdeck/internal/app"
 	"taskdeck/internal/store"
+	"taskdeck/internal/timeutil"
 )
 
 const refreshInterval = 30 * time.Second
 
-const headerLine = "taskdeck   j/k move  enter resume  p park  a add  / search  d done  q quit"
+const doubleClickWindow = 400 * time.Millisecond
 
-type inputMode int
-
-const (
-	modeList inputMode = iota
-	modePark
-	modeAddKind
-	modeAddTitle
-	modeAddTicket
-	modeAddNextAction
-	modeAddRepo
-	modeAddStart
-	modeFilter
-	modeConfirmDone
-)
+const recentActivityCount = 3
 
 // Model is the home screen's state.
 type Model struct {
-	application *app.App
-	board       app.Board
-	rows        []store.RankedTask
-	cursor      int
-	selectedID  string
-	width       int
-	height      int
-	message     string
-	mode        inputMode
-	editor      lineEditor
-	choiceLabel string
-	targetID    string
-	draft       app.AddRequest
-	filter      string
-	exitMessage string
+	application    *app.App
+	zones          *zone.Manager
+	board          app.Board
+	rows           []store.RankedTask
+	cursor         int
+	selectedID     string
+	activity       []app.Activity
+	width          int
+	height         int
+	message        string
+	messageIsError bool
+	form           *form
+	search         lineEditor
+	searching      bool
+	filter         string
+	lastClickID    string
+	lastClickAt    time.Time
+	exitMessage    string
+}
+
+// New builds the home screen and loads the board straight away, so keys pressed before the
+// first refresh land on real rows.
+func New(application *app.App) Model {
+	model := Model{application: application, zones: zone.New(), width: 100, height: 30}
+	if board, err := application.LoadBoard(); err == nil {
+		model.board = board
+		model.rebuildRows()
+	}
+	return model
 }
 
 // ExitMessage is what to print after the home screen closes, such as the tmux command to
-// run when a task was resumed from outside tmux.
+// run when a task was resumed from outside the workspace.
 func (model Model) ExitMessage() string {
 	return model.exitMessage
-}
-
-// New builds the home screen for an opened app.
-func New(application *app.App) Model {
-	return Model{application: application}
 }
 
 type boardLoadedMessage struct {
@@ -92,7 +90,7 @@ func (model Model) Init() tea.Cmd {
 	return tea.Batch(model.syncAndLoadBoard(), scheduleRefresh())
 }
 
-// loadBoard re-reads the task folders, after a key that changed state.
+// loadBoard re-reads the task folders, after something changed state.
 func (model Model) loadBoard() tea.Cmd {
 	application := model.application
 	return func() tea.Msg {
@@ -101,8 +99,7 @@ func (model Model) loadBoard() tea.Cmd {
 	}
 }
 
-// syncAndLoadBoard also refreshes status lines from linked sessions, on start, every
-// refresh and on r.
+// syncAndLoadBoard also refreshes status lines from linked sessions.
 func (model Model) syncAndLoadBoard() tea.Cmd {
 	application := model.application
 	return func() tea.Msg {
@@ -115,7 +112,7 @@ func scheduleRefresh() tea.Cmd {
 	return tea.Tick(refreshInterval, func(time.Time) tea.Msg { return refreshTickMessage{} })
 }
 
-// Update handles keys, window size changes, refresh ticks and finished background work.
+// Update handles keys, clicks, window size changes, refresh ticks and finished flows.
 func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch message := message.(type) {
 	case tea.WindowSizeMsg:
@@ -123,7 +120,7 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return model, nil
 	case boardLoadedMessage:
 		if message.err != nil {
-			model.message = "error: " + message.err.Error()
+			model.setError(message.err)
 			return model, nil
 		}
 		model.board = message.board
@@ -132,25 +129,40 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case refreshTickMessage:
 		return model, tea.Batch(model.syncAndLoadBoard(), scheduleRefresh())
 	case operationFinishedMessage:
-		model.message = message.text
-		if message.err != nil {
-			model.message = "error: " + message.err.Error()
-		}
-		if message.selectID != "" {
-			model.selectedID = message.selectID
-		}
-		if message.quit && message.err == nil {
-			model.exitMessage = message.text
-			return model, tea.Quit
-		}
-		return model, model.loadBoard()
+		return model.finishOperation(message)
+	case tea.MouseMsg:
+		return model.handleMouse(message)
 	case tea.KeyMsg:
-		if model.mode != modeList {
-			return model.handlePromptKey(message)
+		model.message = ""
+		switch {
+		case model.form != nil:
+			return model.handleFormKey(message)
+		case model.searching:
+			return model.handleSearchKey(message)
 		}
 		return model.handleListKey(message)
 	}
 	return model, nil
+}
+
+func (model Model) finishOperation(message operationFinishedMessage) (tea.Model, tea.Cmd) {
+	if message.err != nil {
+		model.setError(message.err)
+		return model, model.loadBoard()
+	}
+	model.message, model.messageIsError = message.text, false
+	if message.selectID != "" {
+		model.selectedID = message.selectID
+	}
+	if message.quit {
+		model.exitMessage = message.text
+		return model, tea.Quit
+	}
+	return model, model.loadBoard()
+}
+
+func (model *Model) setError(err error) {
+	model.message, model.messageIsError = err.Error(), true
 }
 
 func (model Model) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -158,65 +170,387 @@ func (model Model) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c":
 		return model, tea.Quit
 	case "q":
-		if model.application.Tmux.Inside() {
-			model.message = "left taskdeck; agents keep running. Run taskdeck to come back."
-			return model, model.detach()
-		}
-		return model, tea.Quit
+		return model.leave()
 	case "j", "down":
 		model.moveCursor(1)
 	case "k", "up":
 		model.moveCursor(-1)
+	case "g", "home":
+		model.moveCursorTo(0)
+	case "G", "end":
+		model.moveCursorTo(len(model.rows) - 1)
 	case "r":
 		model.message = "refreshing…"
 		return model, model.syncAndLoadBoard()
 	case "/":
-		model.openPromptWithValue(modeFilter, "", "search: ", model.filter)
+		model.searching = true
+		model.search = newLineEditor(model.filter, "type to filter by title or next action")
 	case "esc":
-		if model.filter != "" {
-			model.filter = ""
-			model.rebuildRows()
-		}
-	case "d":
-		if task, ok := model.selected(); ok {
-			model.targetID = task.ID
-			model.openChoice(modeConfirmDone, "done: archive \""+task.Title+"\"? [y]es / [n]o")
-		}
-	case "n":
-		if task, ok := model.selected(); ok {
-			return model, model.toggleNeedsMe(task.ID)
-		}
-	case "p":
-		if task, ok := model.selected(); ok {
-			model.openPrompt(modePark, task.ID, app.ParkPromptLabel)
-		}
+		model.filter = ""
+		model.rebuildRows()
 	case "a":
-		model.draft = app.AddRequest{}
-		model.openChoice(modeAddKind, addKindLabel)
-	case "enter":
-		if task, ok := model.selected(); ok {
-			model.message = "opening " + task.Title + "…"
-			return model, model.resume(task.ID)
+		model.form = newTaskForm(model.application.RememberedRepo())
+	default:
+		return model.runTaskAction(key.String())
+	}
+	return model, nil
+}
+
+// runTaskAction handles the keys that act on the selected task; buttons call it too.
+func (model Model) runTaskAction(action string) (tea.Model, tea.Cmd) {
+	task, ok := model.selected()
+	if !ok {
+		return model, nil
+	}
+	switch action {
+	case "enter", "o":
+		return model.open(task)
+	case "u":
+		model.form = updateForm(task)
+	case "e":
+		model.form = editForm(task)
+	case "p":
+		model.form = parkForm(task)
+	case "d":
+		model.form = doneForm(task)
+	case "n":
+		return model, model.toggleNeedsMe(task.ID)
+	}
+	return model, nil
+}
+
+// open is what Enter does: a code task's chat opens; any other task opens its Update
+// dialog, since there is nothing to run for it.
+func (model Model) open(task store.Task) (tea.Model, tea.Cmd) {
+	if task.Kind != store.KindCode {
+		model.form = updateForm(task)
+		return model, nil
+	}
+	model.message = "opening " + task.Title + "…"
+	application := model.application
+	return model, runOperation(func() (operationFinishedMessage, error) {
+		result, err := application.Resume(context.Background(), task.ID)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: result.Message, quit: result.AttachCommand != ""}, nil
+	})
+}
+
+// leave detaches inside the workspace, so the home screen and agents keep running, and
+// quits otherwise.
+func (model Model) leave() (tea.Model, tea.Cmd) {
+	if !model.application.Tmux.Inside() {
+		return model, tea.Quit
+	}
+	client := model.application.Tmux
+	return model, func() tea.Msg {
+		_ = client.DetachClients(context.Background())
+		return nil
+	}
+}
+
+func (model Model) handleSearchKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch key.String() {
+	case "esc":
+		model.searching, model.filter = false, ""
+	case "enter", "tab":
+		model.searching = false
+	case "down", "up":
+		model.searching = false
+		return model.handleListKey(key)
+	default:
+		model.search.handleKey(key)
+		model.filter = model.search.value()
+	}
+	model.rebuildRows()
+	return model, nil
+}
+
+func (model Model) handleFormKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch model.form.handleKey(key) {
+	case formCancelled:
+		model.form = nil
+	case formSubmitted:
+		return model.submitForm()
+	}
+	return model, nil
+}
+
+// submitForm validates the dialog and starts its flow; a validation error keeps it open.
+func (model Model) submitForm() (tea.Model, tea.Cmd) {
+	current := model.form
+	command, err := model.formCommand(current)
+	if err != nil {
+		current.err = err.Error()
+		return model, nil
+	}
+	model.form = nil
+	if current.kind == formNewTask && current.choice("kind") == store.KindCode {
+		model.message = "creating the worktree and starting claude…"
+	}
+	return model, command
+}
+
+func (model Model) formCommand(current *form) (tea.Cmd, error) {
+	switch current.kind {
+	case formNewTask:
+		return model.addCommand(current)
+	case formPark:
+		return model.parkCommand(current)
+	case formDone:
+		return model.doneCommand(current), nil
+	case formUpdate:
+		return model.updateCommand(current)
+	default:
+		return model.editCommand(current)
+	}
+}
+
+func (model Model) addCommand(current *form) (tea.Cmd, error) {
+	application := model.application
+	request := app.AddRequest{
+		Kind: current.choice("kind"), Title: current.text("title"), Ticket: current.text("ticket"),
+		NextAction: current.text("next"), Repo: current.text("repo"),
+		StartInvestigation: current.choice("start") == "start",
+	}
+	if request.Title == "" {
+		current.focusField("title")
+		return nil, errorText("a task needs a title")
+	}
+	if request.Kind == store.KindCode && request.Repo == "" {
+		current.focusField("repo")
+		return nil, errorText("a code task needs a repo folder")
+	}
+	return runOperation(func() (operationFinishedMessage, error) {
+		result, err := application.Add(context.Background(), request)
+		if result.Task == nil || err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: result.Message, selectID: result.Task.ID}, nil
+	}), nil
+}
+
+func (model Model) parkCommand(current *form) (tea.Cmd, error) {
+	application := model.application
+	request := app.ParkRequest{Note: current.text("note")}
+	if wakeText := current.text("wake"); wakeText != "" {
+		wakeAt, err := app.ParseWakeTime(wakeText, application.Now())
+		if err != nil {
+			current.focusField("wake")
+			return nil, err
+		}
+		request.WakeAt = &wakeAt
+	}
+	targetID := current.targetID
+	return runOperation(func() (operationFinishedMessage, error) {
+		task, err := application.Park(targetID, request)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: app.DescribePark(*task, application.Now())}, nil
+	}), nil
+}
+
+func (model Model) doneCommand(current *form) tea.Cmd {
+	application := model.application
+	targetID := current.targetID
+	return runOperation(func() (operationFinishedMessage, error) {
+		task, err := application.Done(targetID)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: app.DescribeDone(*task)}, nil
+	})
+}
+
+func (model Model) updateCommand(current *form) (tea.Cmd, error) {
+	application := model.application
+	next := current.text("next")
+	request := app.UpdateRequest{Text: current.text("text"), NextAction: &next,
+		Turn: app.Turn(current.choice("turn"))}
+	if request.Text == "" {
+		current.focusField("text")
+		return nil, errorText("say what happened")
+	}
+	if checkText := current.text("check"); checkText != "" {
+		checkBack, err := app.ParseWakeTime(checkText, application.Now())
+		if err != nil {
+			current.focusField("check")
+			return nil, err
+		}
+		request.CheckBack = &checkBack
+	}
+	targetID := current.targetID
+	return runOperation(func() (operationFinishedMessage, error) {
+		task, err := application.LogUpdate(targetID, request)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: app.DescribeUpdate(*task, application.Now()),
+			selectID: task.ID}, nil
+	}), nil
+}
+
+func (model Model) editCommand(current *form) (tea.Cmd, error) {
+	application := model.application
+	title, next := current.text("title"), current.text("next")
+	if title == "" {
+		current.focusField("title")
+		return nil, errorText("a task needs a title")
+	}
+	priority, _ := strconv.Atoi(current.choice("priority"))
+	request := app.EditRequest{Title: &title, NextAction: &next, Priority: priority}
+	if dueText := current.text("due"); dueText == "" {
+		request.ClearDue = true
+	} else {
+		due, err := timeutil.ParseTime(dueText, application.Now())
+		if err != nil {
+			current.focusField("due")
+			return nil, err
+		}
+		request.Due = &due
+	}
+	targetID := current.targetID
+	return runOperation(func() (operationFinishedMessage, error) {
+		task, err := application.EditTask(targetID, request)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: "saved " + task.Title, selectID: task.ID}, nil
+	}), nil
+}
+
+func (model Model) toggleNeedsMe(id string) tea.Cmd {
+	application := model.application
+	return runOperation(func() (operationFinishedMessage, error) {
+		task, err := application.ToggleNeedsMe(id)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		state := "is no longer flagged as your move"
+		if task.NeedsMe {
+			state = "is now flagged as your move"
+		}
+		return operationFinishedMessage{text: task.Title + " " + state}, nil
+	})
+}
+
+// handleMouse maps a click to the zone under it: dialog parts while a dialog is open, else
+// header buttons, card buttons and rows. The wheel moves the selection.
+func (model Model) handleMouse(mouse tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if mouse.Action != tea.MouseActionPress {
+		return model, nil
+	}
+	switch mouse.Button {
+	case tea.MouseButtonWheelDown:
+		if model.form == nil {
+			model.moveCursor(1)
+		}
+		return model, nil
+	case tea.MouseButtonWheelUp:
+		if model.form == nil {
+			model.moveCursor(-1)
+		}
+		return model, nil
+	case tea.MouseButtonLeft:
+	default:
+		return model, nil
+	}
+	model.message = ""
+	if model.form != nil {
+		return model.clickForm(mouse)
+	}
+	for _, action := range append(append([]string(nil), headerActions...), cardActions...) {
+		if model.zones.Get("btn:" + action).InBounds(mouse) {
+			return model.clickAction(action)
+		}
+	}
+	for index, ranked := range model.rows {
+		if model.zones.Get("row:" + ranked.Task.ID).InBounds(mouse) {
+			return model.clickRow(index, ranked.Task)
 		}
 	}
 	return model, nil
 }
 
-// detach leaves the workspace without stopping the home screen or any agent.
-func (model Model) detach() tea.Cmd {
-	client := model.application.Tmux
-	return func() tea.Msg {
-		_ = client.DetachClients(context.Background())
-		return nil
+// headerActions and cardActions are the button zones; actionKeys is the key each stands for.
+var (
+	headerActions = []string{"new", "search"}
+	cardActions   = []string{"open", "update", "edit", "park", "done", "needs"}
+	actionKeys    = map[string]string{
+		"new": "a", "search": "/", "open": "enter", "update": "u", "edit": "e", "park": "p",
+		"done": "d", "needs": "n",
 	}
+)
+
+func (model Model) clickAction(action string) (tea.Model, tea.Cmd) {
+	if action == "new" || action == "search" {
+		return model.handleListKey(keyFor(actionKeys[action]))
+	}
+	return model.runTaskAction(actionKeys[action])
+}
+
+// clickRow selects a row; clicking the selected row again, or double-clicking, opens it.
+func (model Model) clickRow(index int, task store.Task) (tea.Model, tea.Cmd) {
+	now := time.Now()
+	isRepeat := task.ID == model.lastClickID && now.Sub(model.lastClickAt) < doubleClickWindow
+	wasSelected := task.ID == model.selectedID
+	model.lastClickID, model.lastClickAt = task.ID, now
+	model.searching = false
+	model.moveCursorTo(index)
+	if wasSelected || isRepeat {
+		return model.open(task)
+	}
+	return model, nil
+}
+
+func (model Model) clickForm(mouse tea.MouseMsg) (tea.Model, tea.Cmd) {
+	current := model.form
+	if model.zones.Get("form:cancel").InBounds(mouse) {
+		model.form = nil
+		return model, nil
+	}
+	if model.zones.Get("form:submit").InBounds(mouse) {
+		return model.submitForm()
+	}
+	for _, field := range current.visibleFields() {
+		for index, option := range field.options {
+			if model.zones.Get("chip:" + field.key + ":" + option.value).InBounds(mouse) {
+				field.chosen = index
+				current.focusField(field.key)
+				return model, nil
+			}
+		}
+		if model.zones.Get("field:" + field.key).InBounds(mouse) {
+			current.focusField(field.key)
+			return model, nil
+		}
+	}
+	return model, nil
+}
+
+func keyFor(name string) tea.KeyMsg {
+	if name == "enter" {
+		return tea.KeyMsg{Type: tea.KeyEnter}
+	}
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(name)}
 }
 
 func (model *Model) moveCursor(step int) {
 	if len(model.rows) == 0 {
 		return
 	}
-	model.cursor = (model.cursor + step + len(model.rows)) % len(model.rows)
+	model.moveCursorTo((model.cursor + step + len(model.rows)) % len(model.rows))
+}
+
+func (model *Model) moveCursorTo(index int) {
+	if len(model.rows) == 0 || index < 0 {
+		return
+	}
+	model.cursor = min(index, len(model.rows)-1)
 	model.selectedID = model.rows[model.cursor].Task.ID
+	model.loadActivity()
 }
 
 // rebuildRows flattens the visible sections into selectable rows, keeping the cursor on the
@@ -235,6 +569,14 @@ func (model *Model) rebuildRows() {
 	if len(model.rows) > 0 {
 		model.selectedID = model.rows[model.cursor].Task.ID
 	}
+	model.loadActivity()
+}
+
+func (model *Model) loadActivity() {
+	model.activity = nil
+	if task, ok := model.selected(); ok {
+		model.activity = model.application.RecentActivity(task.ID, recentActivityCount)
+	}
 }
 
 func (model Model) visibleSections() []store.Section {
@@ -248,117 +590,14 @@ func (model Model) selected() (store.Task, bool) {
 	return model.rows[model.cursor].Task, true
 }
 
-// View renders the header, the grouped list, the BROKEN section, the selected task's
-// details and the message line. The list scrolls to keep the cursor visible.
-func (model Model) View() string {
-	listLines, cursorLine := model.listLines()
-	footer := model.footerLines()
-	available := len(listLines)
-	if model.height > 0 {
-		available = model.height - 2 - len(footer)
+func (model Model) selectedRanked() (store.RankedTask, bool) {
+	if len(model.rows) == 0 {
+		return store.RankedTask{}, false
 	}
-	listLines = scrollWindow(listLines, cursorLine, available)
-	var builder strings.Builder
-	builder.WriteString(headerLine + "\n")
-	if model.filter != "" {
-		builder.WriteString("search: " + model.filter + "   (esc clears)")
-	}
-	builder.WriteString("\n")
-	for _, line := range listLines {
-		builder.WriteString(model.clip(line) + "\n")
-	}
-	for _, line := range footer {
-		builder.WriteString(model.clip(line) + "\n")
-	}
-	return builder.String()
+	return model.rows[model.cursor], true
 }
 
-func (model Model) listLines() ([]string, int) {
-	var lines []string
-	cursorLine := 0
-	rowIndex := 0
-	for _, section := range model.visibleSections() {
-		if len(section.Tasks) == 0 {
-			continue
-		}
-		lines = append(lines, section.Group.Title())
-		for _, ranked := range section.Tasks {
-			marker := "  "
-			if rowIndex == model.cursor {
-				marker = "> "
-				cursorLine = len(lines)
-			}
-			lines = append(lines, marker+FormatRow(ranked, model.board.Notes[ranked.Task.ID]))
-			rowIndex++
-		}
-	}
-	if len(model.rows) == 0 && model.filter != "" {
-		lines = append(lines, "no tasks match the search")
-	} else if len(model.rows) == 0 {
-		lines = append(lines, "no open tasks: press a to add one")
-	}
-	if brokenLines := FormatBrokenLines(model.board); len(brokenLines) > 0 {
-		lines = append(lines, "BROKEN")
-		for _, line := range brokenLines {
-			lines = append(lines, "  "+line)
-		}
-	}
-	return lines, cursorLine
-}
+// errorText is a validation message shown in a dialog.
+type errorText string
 
-func (model Model) footerLines() []string {
-	lines := []string{""}
-	if task, ok := model.selected(); ok {
-		due := "-"
-		if task.Due != nil {
-			due = task.Due.Format("01/02/06 15:04")
-		}
-		lines = append(lines,
-			"status: "+valueOrDash(task.StatusLine),
-			"next:   "+valueOrDash(task.NextAction),
-			fmt.Sprintf("due:    %s   priority: %d", due, task.Priority),
-			fmt.Sprintf("id:     %s   kind: %s   dir: %s", task.ID, task.Kind,
-				valueOrDash(task.WorkDir())))
-	}
-	lines = append(lines, model.message)
-	if model.mode != modeList {
-		lines = append(lines, model.promptLine())
-	}
-	return lines
-}
-
-func scrollWindow(lines []string, cursorLine, available int) []string {
-	if available <= 0 || len(lines) <= available {
-		return lines
-	}
-	start := cursorLine - available/2
-	if start < 0 {
-		start = 0
-	}
-	if start+available > len(lines) {
-		start = len(lines) - available
-	}
-	return lines[start : start+available]
-}
-
-func (model Model) clip(line string) string {
-	if model.width <= 0 {
-		return line
-	}
-	return truncateRaw(line, model.width)
-}
-
-func truncateRaw(text string, limit int) string {
-	runes := []rune(text)
-	if len(runes) <= limit {
-		return text
-	}
-	return string(runes[:limit])
-}
-
-func valueOrDash(value string) string {
-	if value == "" {
-		return "-"
-	}
-	return value
-}
+func (text errorText) Error() string { return string(text) }

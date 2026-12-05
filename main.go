@@ -95,7 +95,7 @@ func failUsage(message string) int {
 }
 
 func runHomeScreen(application *app.App) int {
-	finalModel, err := tea.NewProgram(tui.New(application), tea.WithAltScreen()).Run()
+	finalModel, err := tea.NewProgram(tui.New(application), tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
 	if err != nil {
 		return fail(err)
 	}
