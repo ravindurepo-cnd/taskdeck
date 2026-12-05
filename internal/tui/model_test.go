@@ -48,6 +48,7 @@ func newTestApplication(t *testing.T, insideWorkspace bool) (*app.App, *runnerte
 		LookPath:         func(file string) (string, error) { return "/usr/bin/" + file, nil },
 		SpawnBrief:       func(string) error { return nil },
 		PrepareWorkspace: func(context.Context) error { return nil },
+		Notify:           func(context.Context, app.Notification) error { return nil },
 		Now:              func() time.Time { return testNow },
 	}, fake
 }

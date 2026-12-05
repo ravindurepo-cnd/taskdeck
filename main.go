@@ -304,11 +304,11 @@ func runDone(application *app.App, arguments []string) int {
 }
 
 func runSync(application *app.App) int {
-	changed, err := application.Sync()
+	result, err := application.Sync()
 	if err != nil {
 		return fail(err)
 	}
-	fmt.Printf("%d task(s) updated from their sessions\n", changed)
+	fmt.Printf("%d task(s) updated from their sessions\n", result.Changed)
 	return 0
 }
 

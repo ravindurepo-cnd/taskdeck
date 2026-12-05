@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"taskdeck/internal/claude"
 	"taskdeck/internal/store"
 )
 
@@ -37,22 +38,34 @@ func DescribeDone(task store.Task) string {
 	return text
 }
 
+// SyncResult says what a sync changed; NowWaiting are tasks whose agent has just finished
+// its turn and now waits on the user.
+type SyncResult struct {
+	Changed    int
+	NowWaiting []store.Task
+}
+
 // Sync refreshes tasks from their linked sessions. For each open task whose newest
 // transcript has activity after last_touched, the status line becomes the last agent
 // message, needs-me follows whether the agent is waiting on the user, and last_touched moves
-// to that activity. It returns how many tasks changed.
-func (app *App) Sync() (int, error) {
+// to that activity.
+func (app *App) Sync() (SyncResult, error) {
 	tasks, _, err := app.Store.List()
 	if err != nil {
-		return 0, err
+		return SyncResult{}, err
 	}
-	changed := 0
+	var result SyncResult
 	for index := range tasks {
-		if app.syncTask(&tasks[index]) {
-			changed++
+		wasWaiting := tasks[index].NeedsMe
+		if !app.syncTask(&tasks[index]) {
+			continue
+		}
+		result.Changed++
+		if tasks[index].NeedsMe && !wasWaiting {
+			result.NowWaiting = append(result.NowWaiting, tasks[index])
 		}
 	}
-	return changed, nil
+	return result, nil
 }
 
 func (app *App) syncTask(task *store.Task) bool {
@@ -141,11 +154,12 @@ func (app *App) missingTools() []string {
 	return missing
 }
 
+// sessionsWithoutTranscript only looks for the files; it never reads them.
 func (app *App) sessionsWithoutTranscript(task store.Task) []string {
 	links, _ := app.Store.Sessions(task.ID)
 	var missing []string
 	for _, link := range links {
-		if !app.describeSession(task, link).hasTranscript {
+		if _, found := claude.TranscriptPath(app.ClaudeProjectsRoot, sessionDir(task, link), link.SessionID); !found {
 			missing = append(missing, link.SessionID)
 		}
 	}

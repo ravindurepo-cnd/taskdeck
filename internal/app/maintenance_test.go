@@ -48,17 +48,17 @@ func TestSyncTakesNewerAgentActivity(t *testing.T) {
 	claudetest.Write(t, application.ClaudeProjectsRoot, worktree, "session-1",
 		claudetest.UserPrompt("fix it", activity.Add(-time.Minute)),
 		claudetest.AgentText("Fixed.\nShould I also add jitter?", activity, "end_turn"))
-	changed, err := application.Sync()
-	if err != nil || changed != 1 {
-		t.Fatalf("changed = %d, err = %v", changed, err)
+	result, err := application.Sync()
+	if err != nil || result.Changed != 1 || len(result.NowWaiting) != 1 {
+		t.Fatalf("result = %+v, err = %v", result, err)
 	}
 	synced := loadTask(t, application, task.ID)
 	if synced.StatusLine != "Should I also add jitter?" || !synced.NeedsMe ||
 		!synced.LastTouched.Equal(activity) {
 		t.Errorf("synced = %+v", synced)
 	}
-	if changed, _ := application.Sync(); changed != 0 {
-		t.Errorf("second sync changed %d tasks", changed)
+	if result, _ := application.Sync(); result.Changed != 0 {
+		t.Errorf("second sync changed %d tasks", result.Changed)
 	}
 }
 

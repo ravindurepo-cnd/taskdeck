@@ -74,7 +74,7 @@ func (app *App) describeSession(task store.Task, link store.SessionLink) linkedS
 	if !found {
 		return session
 	}
-	summary, err := claude.Read(path)
+	summary, err := app.summaries.read(path)
 	if err != nil {
 		return session
 	}

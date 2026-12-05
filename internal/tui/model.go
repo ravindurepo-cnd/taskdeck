@@ -15,7 +15,9 @@ import (
 	"taskdeck/internal/timeutil"
 )
 
-const refreshInterval = 30 * time.Second
+// refreshInterval is how often the home screen syncs sessions; unchanged transcripts are
+// not re-read, so it can be short enough for timely notifications.
+const refreshInterval = 5 * time.Second
 
 const doubleClickWindow = 400 * time.Millisecond
 
@@ -99,11 +101,12 @@ func (model Model) loadBoard() tea.Cmd {
 	}
 }
 
-// syncAndLoadBoard also refreshes status lines from linked sessions.
+// syncAndLoadBoard also refreshes status lines from linked sessions, sends notifications
+// and updates the status bar's count.
 func (model Model) syncAndLoadBoard() tea.Cmd {
 	application := model.application
 	return func() tea.Msg {
-		board, err := application.SyncAndLoadBoard()
+		board, err := application.RefreshHome(context.Background())
 		return boardLoadedMessage{board: board, err: err}
 	}
 }

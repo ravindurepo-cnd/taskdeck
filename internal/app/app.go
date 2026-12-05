@@ -34,7 +34,9 @@ type App struct {
 	SpawnBrief         func(id string) error
 	Workspace          workspace.Workspace
 	PrepareWorkspace   func(ctx context.Context) error
+	Notify             func(ctx context.Context, notification Notification) error
 	Now                func() time.Time
+	summaries          *summaryCache
 }
 
 // Open prepares the taskdeck root and loads config.json. A config.json that cannot be read
@@ -61,7 +63,9 @@ func Open() (*App, error) {
 		LookPath:           exec.LookPath,
 		SpawnBrief:         SpawnDetachedBrief,
 		Now:                time.Now,
+		summaries:          newSummaryCache(),
 	}
+	application.Notify = NotifyWithOsascript(application.Runner)
 	application.Tmux = tmux.Client{
 		Runner:  application.Runner,
 		Socket:  settings.TmuxSession,
