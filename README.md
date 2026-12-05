@@ -23,31 +23,50 @@ how many tasks need you. Click them, or press `Ctrl-b h`, `Ctrl-b P`, `Ctrl-b D`
 
 The list is grouped by whose move it is:
 
-- **NEEDS YOU NOW**: your move. An agent finished and is waiting, you said it's yours, it went
-  untouched past its stale limit (24h by default), or its wake time arrived.
-- **IN PROGRESS**: not your move yet. An agent is working, or you're waiting on someone.
+- **NEEDS YOU NOW**: it depends on you. An agent finished and needs you, you said it's yours,
+  a check-back time arrived, or it went untouched past its stale limit (24h by default).
+- **IN PROGRESS**: it depends on someone or something else. The row says what: "agent working"
+  (only while the chat's agent is actually mid-turn), "back 09:42" (waiting, with a check-back
+  time), "waiting on CircleCI", or when it was last updated.
 - **PARKED**: set aside on purpose, optionally until a wake time.
 
-The card on the right says why the selected task is where it is, and has a button for every
-action. Everything is clickable; click a selected row again to open it.
+The card on the right says why the selected task is where it is, with its status, next action,
+a **Summary** (its brief) and recent activity. Hover a row to preview its card. Everything is
+clickable; click a selected row again to open it.
 
 | Key | Does |
 |---|---|
 | `↑` `↓` / `j` `k` | move |
 | `⏎` | open: a code task's chat, or the Update dialog for anything else |
-| `u` | update: what happened, the next action, whose move it is, an optional check-back time |
-| `e` | edit title, next action, due date, priority |
+| `u` | update: say what happened in plain words, or pick Mine / Wait 15m / Wait 1h / Tomorrow |
+| `e` | details: title, next action, due date, priority |
 | `p` | park, with an optional note and wake time (an empty note uses the agent's last message) |
 | `d` | done: archive (asks first; worktree and chat history stay on disk) |
 | `n` | flag or unflag as your move |
+| `l` | link a chat that works on this task from another folder (an Orca workspace, say) |
 | `a` | new task (a code task creates a branch, worktree and chat) |
 | `i` | import an existing worktree (also the **⇣ Import** button) |
+| `c` | open or close the assistant beside the list (also `Ctrl-b a`); `C` clears it |
 | `/` | search; `esc` clears |
 | `r` | refresh now |
 | `q` | leave the workspace (agents keep running) |
 
-**Update re-ranks the task by plain rules:** *Mine* moves it to NEEDS YOU NOW. *Waiting on
-others* keeps it in progress until it goes stale. A check-back time parks it until then.
+## How tasks keep themselves up to date
+
+- **Chats are found automatically** when their agent worked inside the task's worktree, wherever
+  the transcript is stored (a chat that started in a parent folder and moved in counts). A chat
+  that works on the worktree from somewhere else is linked once with **Link chat**, which lists
+  the chats that mention the worktree first.
+- **When an agent finishes a turn**, a small model (Haiku by default) reads the end of the chat
+  and fills in the status, the next action and whose move it is. If you must act, you get an
+  alert with the next action; if it's waiting on CI or a person, it gets a check-back time.
+- **Update reads plain words**. "released the hold, waiting on CI, check in 15 min" becomes:
+  waiting on CircleCI, check back 09:42. If what you typed is ambiguous, the note is saved and
+  the task stays where it was. `taskdeck summarize <id>` re-reads a chat on demand.
+- **The assistant** (✦ Ask) edits the files that shape all this: `prompts/summary.md`,
+  `prompts/update.md`, `prompts/brief.md`, `prompts/preferences.md` and `config.json`. Ask it
+  things like "CircleCI usually takes 20 minutes" or "make summaries shorter". Its chat starts
+  over after 30 minutes of quiet, or with ⟲ Clear.
 
 Times can be typed as `thu 09:00`, `tomorrow`, `+2h`, `12/10/26 09:00` or `2026-12-10 09:00`.
 Dates are shown as MM/DD/YY.
@@ -79,7 +98,8 @@ Claude Code keeps transcripts, and how that was verified, is in `docs/claude-cod
 
 `stale_after_default` (24h), `resume_max_messages` (200), `resume_max_age` (72h),
 `brief_every_turns` (5), `tmux_session` (taskdeck), `claude_bin` (claude), `default_repo`,
-`mouse` (true), `notifications` (true). Prompts live in `~/.taskdeck/prompts/`.
+`mouse` (true), `notifications` (true), `auto_summary` (true), `summary_model` (haiku). Prompts
+and preferences live in `~/.taskdeck/prompts/`.
 
 ## Trade-offs to know
 
