@@ -25,6 +25,10 @@ const usage = `usage:
   taskdeck list                  print the ranked list as plain text
   taskdeck park <id> [--wake "12/10/26 09:00"] [--note "text"]
   taskdeck resume <id>           open or select the task's tmux window
+  taskdeck update <id> "what happened" [--mine | --waiting] [--next "…"]
+        [--check-back "thu 09:00"]   record progress; --mine puts it at the top
+  taskdeck edit <id> [--title "…"] [--next "…"] [--due "12/10/26 17:00" | --due none]
+        [--priority 1-3]
   taskdeck done <id>             mark done and move the folder to archive/
   taskdeck sync                  refresh status lines from linked sessions
   taskdeck doctor                check tmux, claude, git; report broken tasks
@@ -59,6 +63,10 @@ func run(arguments []string) int {
 		return runPark(application, rest)
 	case "resume":
 		return runResume(application, rest)
+	case "update":
+		return runUpdate(application, rest)
+	case "edit":
+		return runEdit(application, rest)
 	case "brief":
 		return runBrief(application, rest)
 	case "done":
@@ -110,6 +118,91 @@ func runResume(application *app.App, arguments []string) int {
 		return attachOrFail(application)
 	}
 	fmt.Println(result.Message)
+	return 0
+}
+
+func runUpdate(application *app.App, arguments []string) int {
+	line, err := parseCommandLine(arguments, []string{"next", "check-back"}, []string{"mine", "waiting"})
+	if err != nil {
+		return failUsage(err.Error())
+	}
+	if len(line.positionals) != 2 {
+		return failUsage("update needs a task id and what happened")
+	}
+	if line.switches["mine"] && line.switches["waiting"] {
+		return failUsage("use --mine or --waiting, not both")
+	}
+	id, err := application.Store.Resolve(line.positionals[0])
+	if err != nil {
+		return fail(err)
+	}
+	request := app.UpdateRequest{Text: line.positionals[1]}
+	if line.switches["mine"] {
+		request.Turn = app.TurnMine
+	}
+	if line.switches["waiting"] {
+		request.Turn = app.TurnOthers
+	}
+	if next, ok := line.values["next"]; ok {
+		request.NextAction = &next
+	}
+	if checkBack := line.values["check-back"]; checkBack != "" {
+		moment, err := app.ParseWakeTime(checkBack, application.Now())
+		if err != nil {
+			return fail(err)
+		}
+		request.CheckBack = &moment
+	}
+	task, err := application.LogUpdate(id, request)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Println(app.DescribeUpdate(*task, application.Now()))
+	return 0
+}
+
+func runEdit(application *app.App, arguments []string) int {
+	line, err := parseCommandLine(arguments, []string{"title", "next", "due", "priority"}, nil)
+	if err != nil {
+		return failUsage(err.Error())
+	}
+	if len(line.positionals) != 1 {
+		return failUsage("edit needs exactly one task id")
+	}
+	id, err := application.Store.Resolve(line.positionals[0])
+	if err != nil {
+		return fail(err)
+	}
+	var request app.EditRequest
+	if title, ok := line.values["title"]; ok {
+		request.Title = &title
+	}
+	if next, ok := line.values["next"]; ok {
+		request.NextAction = &next
+	}
+	if dueText, ok := line.values["due"]; ok {
+		if dueText == "none" || dueText == "" {
+			request.ClearDue = true
+		} else {
+			due, err := timeutil.ParseTime(dueText, application.Now())
+			if err != nil {
+				return fail(err)
+			}
+			request.Due = &due
+		}
+	}
+	if priorityText := line.values["priority"]; priorityText != "" {
+		priority, err := strconv.Atoi(priorityText)
+		if err != nil || priority < 1 {
+			return failUsage("--priority must be a whole number, 1 being the highest")
+		}
+		request.Priority = priority
+	}
+	task, err := application.EditTask(id, request)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Println("edited", task.Title)
 	return 0
 }
 
