@@ -36,10 +36,24 @@ type Config struct {
 	TmuxSession       string `json:"tmux_session"`
 	ClaudeBin         string `json:"claude_bin"`
 	DefaultRepo       string `json:"default_repo"`
+	Mouse             *bool  `json:"mouse"`
+	Notifications     *bool  `json:"notifications"`
+}
+
+// MouseEnabled reports whether the workspace takes mouse clicks (the clickable status bar).
+func (config Config) MouseEnabled() bool {
+	return config.Mouse == nil || *config.Mouse
+}
+
+// NotificationsEnabled reports whether taskdeck sends desktop notifications.
+func (config Config) NotificationsEnabled() bool {
+	return config.Notifications == nil || *config.Notifications
 }
 
 // Defaults returns the settings used when config.json leaves a key out.
 func Defaults() Config {
+	enabled := true
+	notify := true
 	return Config{
 		StaleAfterDefault: "24h",
 		ResumeMaxMessages: 200,
@@ -47,6 +61,8 @@ func Defaults() Config {
 		BriefEveryTurns:   5,
 		TmuxSession:       "taskdeck",
 		ClaudeBin:         "claude",
+		Mouse:             &enabled,
+		Notifications:     &notify,
 	}
 }
 
@@ -103,6 +119,12 @@ func (config Config) fillZeroValuesWithDefaults() Config {
 	}
 	if config.ClaudeBin == "" {
 		config.ClaudeBin = defaults.ClaudeBin
+	}
+	if config.Mouse == nil {
+		config.Mouse = defaults.Mouse
+	}
+	if config.Notifications == nil {
+		config.Notifications = defaults.Notifications
 	}
 	return config
 }

@@ -11,12 +11,13 @@ import (
 	"strings"
 )
 
-// Command is one external command.
+// Command is one external command; a nil Env inherits this process's environment.
 type Command struct {
 	Dir       string
 	Stdin     string
 	Name      string
 	Arguments []string
+	Env       []string
 }
 
 // String renders the command for error messages.
@@ -37,6 +38,9 @@ type Exec struct{}
 func (Exec) Run(ctx context.Context, command Command) (string, error) {
 	process := exec.CommandContext(ctx, command.Name, command.Arguments...)
 	process.Dir = command.Dir
+	if command.Env != nil {
+		process.Env = command.Env
+	}
 	if command.Stdin != "" {
 		process.Stdin = strings.NewReader(command.Stdin)
 	}

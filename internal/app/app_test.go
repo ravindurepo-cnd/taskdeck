@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -27,11 +28,12 @@ func newTestApp(t *testing.T) *App {
 		Store:              store.New(home),
 		ClaudeProjectsRoot: t.TempDir(),
 		Runner:             fake,
-		Tmux: tmux.Client{Runner: fake, Session: "taskdeck",
+		Tmux: tmux.Client{Runner: fake, Socket: "taskdeck", Session: "taskdeck",
 			Inside: func() bool { return false }},
-		LookPath:   func(file string) (string, error) { return "/usr/local/bin/" + file, nil },
-		SpawnBrief: func(string) error { return nil },
-		Now:        func() time.Time { return testNow },
+		PrepareWorkspace: func(context.Context) error { return nil },
+		LookPath:         func(file string) (string, error) { return "/usr/local/bin/" + file, nil },
+		SpawnBrief:       func(string) error { return nil },
+		Now:              func() time.Time { return testNow },
 	}
 }
 

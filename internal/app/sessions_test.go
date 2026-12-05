@@ -32,7 +32,7 @@ func resumeWindowCommand(t *testing.T, application *App, taskID string) runner.C
 	if _, err := application.Resume(context.Background(), taskID); err != nil {
 		t.Fatal(err)
 	}
-	command, ok := fakeRunnerOf(application).Find("tmux new-session")
+	command, ok := fakeRunnerOf(application).Find("tmux -L taskdeck new-session")
 	if !ok {
 		t.Fatal("no window opened")
 	}
@@ -46,7 +46,7 @@ func TestAddCodeTaskLinksItsSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	window, _ := fakeRunnerOf(application).Find("tmux new-session")
+	window, _ := fakeRunnerOf(application).Find("tmux -L taskdeck new-session")
 	sessionID := window.Arguments[len(window.Arguments)-1]
 	links, _ := application.Store.Sessions(result.Task.ID)
 	if len(links) != 1 || links[0].SessionID != sessionID || links[0].Worktree != *result.Task.Worktree {

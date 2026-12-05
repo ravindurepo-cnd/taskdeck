@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"taskdeck/internal/runner"
+	"taskdeck/internal/runner/runnertest"
 	"taskdeck/internal/store"
 )
 
@@ -30,7 +31,8 @@ func (server *fakeTmuxServer) respond(command runner.Command) (string, error) {
 	if command.Name != "tmux" {
 		return "", nil
 	}
-	switch command.Arguments[0] {
+	verb, arguments := runnertest.TmuxVerb(command)
+	switch verb {
 	case "has-session":
 		if !server.sessionExists {
 			return "", errors.New("tmux has-session: no server running")
@@ -38,7 +40,7 @@ func (server *fakeTmuxServer) respond(command runner.Command) (string, error) {
 	case "list-windows":
 		var lines []string
 		for taskID, windowID := range server.windows {
-			lines = append(lines, windowID+"\t"+taskID+"\t"+taskID)
+			lines = append(lines, windowID+"\tTitle\t"+taskID+"\t")
 		}
 		return strings.Join(lines, "\n") + "\n", nil
 	case "new-session", "new-window":
@@ -48,8 +50,11 @@ func (server *fakeTmuxServer) respond(command runner.Command) (string, error) {
 		server.sessionExists = true
 		windowID := fmt.Sprintf("@%d", server.nextWindow)
 		server.nextWindow++
-		server.windows[valueAfter(command.Arguments, "-n")] = windowID
 		return windowID + "\n", nil
+	case "set-option":
+		if len(arguments) == 5 && arguments[3] == "@taskdeck_id" {
+			server.windows[arguments[4]] = arguments[2]
+		}
 	}
 	return "", nil
 }
@@ -75,17 +80,18 @@ func TestResumeOutsideTmuxPreparesWindowAndPrintsCommand(t *testing.T) {
 	}
 	userHome, _ := os.UserHomeDir()
 	expected := []string{
-		"tmux has-session -t =taskdeck",
-		"tmux has-session -t =taskdeck",
-		"tmux new-session -d -P -F #{window_id} -s taskdeck -n " + task.ID + " -c " + userHome,
-		"tmux set-option -w -t @1 @taskdeck_id " + task.ID,
-		"tmux select-window -t @1",
+		"tmux -L taskdeck has-session -t =taskdeck",
+		"tmux -L taskdeck has-session -t =taskdeck",
+		"tmux -L taskdeck new-session -d -P -F #{window_id} -s taskdeck -n Send update -c " + userHome,
+		"tmux -L taskdeck set-option -w -t @1 @taskdeck_id " + task.ID,
+		"tmux -L taskdeck set-option -w -t @1 @taskdeck_kind other",
+		"tmux -L taskdeck select-window -t @1",
 	}
 	if strings.Join(fakeRunnerOf(application).CommandLines(), "\n") != strings.Join(expected, "\n") {
 		t.Errorf("commands =\n%s", strings.Join(fakeRunnerOf(application).CommandLines(), "\n"))
 	}
-	if result.AttachCommand != "tmux attach -t taskdeck" || result.WindowID != "@1" ||
-		!strings.Contains(result.Message, "run: tmux attach -t taskdeck") {
+	if result.AttachCommand != "tmux -L taskdeck attach-session -t =taskdeck" || result.WindowID != "@1" ||
+		!strings.Contains(result.Message, "run: tmux -L taskdeck attach-session -t =taskdeck") {
 		t.Errorf("result = %+v", result)
 	}
 	resumed := loadTask(t, application, task.ID)
@@ -109,13 +115,13 @@ func TestResumeSelectsExistingWindowInsideTmux(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, created := fakeRunnerOf(application).Find("tmux new-"); created {
+	if _, created := fakeRunnerOf(application).Find("tmux -L taskdeck new-"); created {
 		t.Error("an existing window should not be recreated")
 	}
-	if _, ok := fakeRunnerOf(application).Find("tmux select-window -t @7"); !ok {
+	if _, ok := fakeRunnerOf(application).Find("tmux -L taskdeck select-window -t @7"); !ok {
 		t.Error("window not selected")
 	}
-	if _, ok := fakeRunnerOf(application).Find("tmux switch-client -t =taskdeck"); !ok {
+	if _, ok := fakeRunnerOf(application).Find("tmux -L taskdeck switch-client -t =taskdeck"); !ok {
 		t.Error("client not switched")
 	}
 	if result.AttachCommand != "" || result.Started != "existing window" {
@@ -135,7 +141,7 @@ func TestResumeOpensWindowInWorktreeAndKeepsFutureWake(t *testing.T) {
 	if _, err := application.Resume(context.Background(), task.ID); err != nil {
 		t.Fatal(err)
 	}
-	command, ok := fakeRunnerOf(application).Find("tmux new-window")
+	command, ok := fakeRunnerOf(application).Find("tmux -L taskdeck new-window")
 	if !ok || valueAfter(command.Arguments, "-c") != worktree || valueAfter(command.Arguments, "-t") != "=taskdeck:" {
 		t.Errorf("new-window = %v", command)
 	}

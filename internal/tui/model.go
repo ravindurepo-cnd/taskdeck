@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -154,7 +155,13 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 func (model Model) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
-	case "q", "ctrl+c":
+	case "ctrl+c":
+		return model, tea.Quit
+	case "q":
+		if model.application.Tmux.Inside() {
+			model.message = "left taskdeck; agents keep running. Run taskdeck to come back."
+			return model, model.detach()
+		}
 		return model, tea.Quit
 	case "j", "down":
 		model.moveCursor(1)
@@ -193,6 +200,15 @@ func (model Model) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return model, nil
+}
+
+// detach leaves the workspace without stopping the home screen or any agent.
+func (model Model) detach() tea.Cmd {
+	client := model.application.Tmux
+	return func() tea.Msg {
+		_ = client.DetachClients(context.Background())
+		return nil
+	}
 }
 
 func (model *Model) moveCursor(step int) {

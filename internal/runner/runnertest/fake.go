@@ -53,3 +53,16 @@ func (fake *Fake) Find(prefix string) (runner.Command, bool) {
 	}
 	return runner.Command{}, false
 }
+
+// TmuxVerb returns a tmux command's verb and its own arguments, skipping the global
+// -L <socket> and -f <config> options in front of it.
+func TmuxVerb(command runner.Command) (string, []string) {
+	arguments := command.Arguments
+	for len(arguments) >= 2 && (arguments[0] == "-L" || arguments[0] == "-f") {
+		arguments = arguments[2:]
+	}
+	if len(arguments) == 0 {
+		return "", nil
+	}
+	return arguments[0], arguments[1:]
+}

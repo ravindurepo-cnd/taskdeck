@@ -3,13 +3,14 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
 
 func TestLoadMissingFileGivesDefaults(t *testing.T) {
 	loaded, err := Load(t.TempDir())
-	if err != nil || loaded != Defaults() {
+	if err != nil || !reflect.DeepEqual(loaded, Defaults()) {
 		t.Errorf("Load = %+v, %v", loaded, err)
 	}
 }
@@ -36,7 +37,7 @@ func TestLoadRejectsBadJSONAndDurations(t *testing.T) {
 		home := t.TempDir()
 		_ = os.WriteFile(filepath.Join(home, "config.json"), []byte(content), 0o644)
 		loaded, err := Load(home)
-		if err == nil || loaded != Defaults() {
+		if err == nil || !reflect.DeepEqual(loaded, Defaults()) {
 			t.Errorf("%s: Load = %+v, %v", content, loaded, err)
 		}
 	}
@@ -75,5 +76,14 @@ func TestStateRoundTrip(t *testing.T) {
 	}
 	if LoadState(home).LastRepo != "/code/project" {
 		t.Error("state not saved")
+	}
+}
+
+func TestMouseAndNotificationsCanBeTurnedOff(t *testing.T) {
+	home := t.TempDir()
+	_ = os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"mouse": false}`), 0o644)
+	loaded, err := Load(home)
+	if err != nil || loaded.MouseEnabled() || !loaded.NotificationsEnabled() {
+		t.Errorf("loaded = %+v, %v", loaded, err)
 	}
 }

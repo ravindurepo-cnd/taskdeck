@@ -73,7 +73,7 @@ func TestAddCodeTaskCreatesWorktreeAndStartsInvestigation(t *testing.T) {
 		task.Repo == nil || *task.Repo != repoRoot || task.StatusLine != "investigating the ticket" {
 		t.Errorf("task = %+v", task)
 	}
-	window, ok := fake.Find("tmux new-session")
+	window, ok := fake.Find("tmux -L taskdeck new-session")
 	if !ok || valueAfter(window.Arguments, "-c") != worktree {
 		t.Fatalf("window = %v", window)
 	}
@@ -86,14 +86,14 @@ func TestAddCodeTaskCreatesWorktreeAndStartsInvestigation(t *testing.T) {
 		!strings.Contains(lastArguments[1], "Do not change code until I confirm") {
 		t.Errorf("prompt arguments = %q", lastArguments)
 	}
-	if _, ok := fake.Find("tmux select-window"); !ok {
+	if _, ok := fake.Find("tmux -L taskdeck select-window"); !ok {
 		t.Error("new window not shown")
 	}
 	if config.LoadState(application.Home).LastRepo != repoRoot ||
 		application.RememberedRepo() != repoRoot {
 		t.Error("repo not remembered")
 	}
-	if !strings.Contains(result.Message, "run: tmux attach -t taskdeck") {
+	if !strings.Contains(result.Message, "run: tmux -L taskdeck attach-session -t =taskdeck") {
 		t.Errorf("message = %q", result.Message)
 	}
 }
@@ -106,7 +106,7 @@ func TestAddCodeTaskWaitingForInstruction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	window, _ := fakeRunnerOf(application).Find("tmux new-session")
+	window, _ := fakeRunnerOf(application).Find("tmux -L taskdeck new-session")
 	if strings.Contains(strings.Join(window.Arguments, " "), " -- ") ||
 		window.Arguments[len(window.Arguments)-2] != "--session-id" {
 		t.Errorf("window command = %q", window.Arguments)

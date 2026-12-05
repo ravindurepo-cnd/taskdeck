@@ -17,7 +17,8 @@ import (
 )
 
 const usage = `usage:
-  taskdeck                       open the home screen
+  taskdeck                       open the workspace (home screen and task chats); no tmux
+                                 knowledge needed, run it from any terminal
   taskdeck add "<title>" [kind]  add a task; kind is code, review, email or other (default)
         [--next "next action"] [--ticket "text or link" | --ticket -  (read stdin)]
         [--due "12/10/26 17:00"] [--priority 1-3]
@@ -42,10 +43,14 @@ func run(arguments []string) int {
 		return fail(err)
 	}
 	if len(arguments) == 0 {
-		return runHomeScreen(application)
+		return runWorkspace(application)
 	}
 	command, rest := arguments[0], arguments[1:]
 	switch command {
+	case "home":
+		return runHomeScreen(application)
+	case "bar":
+		return runBar(application, rest)
 	case "add":
 		return runAdd(application, rest)
 	case "list":
@@ -101,8 +106,95 @@ func runResume(application *app.App, arguments []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	if result.AttachCommand != "" && isTerminal(os.Stdout) {
+		return attachOrFail(application)
+	}
 	fmt.Println(result.Message)
 	return 0
+}
+
+// runWorkspace starts or re-attaches the workspace; on success this process becomes the
+// tmux client and does not return.
+func runWorkspace(application *app.App) int {
+	if err := application.Workspace.Open(context.Background()); err != nil {
+		return fail(err)
+	}
+	return 0
+}
+
+func attachOrFail(application *app.App) int {
+	if err := application.Workspace.Attach(); err != nil {
+		return fail(err)
+	}
+	return 0
+}
+
+// runBar handles the status bar's Home, Park and Done (clicked or bound to keys) and reports
+// back in the status line, since it runs from tmux with no terminal of its own.
+func runBar(application *app.App, arguments []string) int {
+	ctx := context.Background()
+	report := func(message string) { _ = application.Tmux.DisplayMessage(ctx, message) }
+	if len(arguments) == 0 {
+		return failUsage("bar needs an action")
+	}
+	action, taskID := arguments[0], ""
+	if len(arguments) > 1 {
+		taskID = arguments[1]
+	}
+	if action != "home" && taskID == "" {
+		report("Open a task first: " + action + " works on the task you are in")
+		return 1
+	}
+	var message string
+	var err error
+	switch action {
+	case "home":
+		err = application.Workspace.GoHome(ctx)
+	case "park":
+		message, err = parkFromBar(ctx, application, taskID)
+	case "done":
+		message, err = finishFromBar(ctx, application, taskID)
+	default:
+		return failUsage("unknown bar action " + action)
+	}
+	if err != nil {
+		report("taskdeck: " + err.Error())
+		return 1
+	}
+	if message != "" {
+		report(message)
+	}
+	return 0
+}
+
+func parkFromBar(ctx context.Context, application *app.App, taskID string) (string, error) {
+	task, err := application.Park(taskID, app.ParkRequest{})
+	if err != nil {
+		return "", err
+	}
+	return app.DescribePark(*task, application.Now()), application.Workspace.GoHome(ctx)
+}
+
+// finishFromBar archives the task, goes home, then closes the task's window (ending its
+// agent; the transcript stays on disk).
+func finishFromBar(ctx context.Context, application *app.App, taskID string) (string, error) {
+	windowID, hasWindow, _ := application.Tmux.FindWindow(ctx, taskID)
+	task, err := application.Done(taskID)
+	if err != nil {
+		return "", err
+	}
+	if err := application.Workspace.GoHome(ctx); err != nil {
+		return "", err
+	}
+	if hasWindow {
+		_ = application.Tmux.KillWindow(ctx, windowID)
+	}
+	return app.DescribeDone(*task), nil
+}
+
+func isTerminal(file *os.File) bool {
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 func runDone(application *app.App, arguments []string) int {

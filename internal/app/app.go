@@ -3,9 +3,13 @@
 package app
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"taskdeck/internal/claude"
@@ -13,6 +17,7 @@ import (
 	"taskdeck/internal/runner"
 	"taskdeck/internal/store"
 	"taskdeck/internal/tmux"
+	"taskdeck/internal/workspace"
 )
 
 // App wires the store, settings and the outside world (clock, commands) together; tests
@@ -27,6 +32,8 @@ type App struct {
 	Tmux               tmux.Client
 	LookPath           func(file string) (string, error)
 	SpawnBrief         func(id string) error
+	Workspace          workspace.Workspace
+	PrepareWorkspace   func(ctx context.Context) error
 	Now                func() time.Time
 }
 
@@ -44,7 +51,7 @@ func Open() (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	settings, err := config.Load(home)
+	settings, loadErr := config.Load(home)
 	application := &App{
 		Home:               home,
 		Config:             settings,
@@ -57,11 +64,29 @@ func Open() (*App, error) {
 	}
 	application.Tmux = tmux.Client{
 		Runner:  application.Runner,
+		Socket:  settings.TmuxSession,
 		Session: settings.TmuxSession,
-		Inside:  tmux.IsInsideTmux,
+		Inside:  func() bool { return tmux.IsInsideServer(settings.TmuxSession) },
 	}
+	executable, err := os.Executable()
 	if err != nil {
-		application.ConfigProblem = err.Error()
+		return nil, err
+	}
+	if resolved, resolveErr := filepath.EvalSymlinks(executable); resolveErr == nil {
+		executable = resolved
+	}
+	application.Workspace = workspace.Workspace{
+		Tmux:       application.Tmux,
+		Home:       home,
+		Executable: executable,
+		Mouse:      settings.MouseEnabled(),
+		Environ:    os.Environ,
+		LookPath:   exec.LookPath,
+		Exec:       syscall.Exec,
+	}
+	application.PrepareWorkspace = application.Workspace.EnsureRunning
+	if loadErr != nil {
+		application.ConfigProblem = loadErr.Error()
 	}
 	return application, nil
 }

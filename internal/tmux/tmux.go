@@ -1,97 +1,225 @@
-// Package tmux opens and selects task windows in taskdeck's tmux session. Windows are named
-// after the task id and also tagged with the @taskdeck_id window option, so a window renamed
-// by hand is still found. Windows are addressed by their @id, because a task id contains a
-// '.', which tmux would read as a pane separator.
+// Package tmux drives taskdeck's private tmux server (tmux -L <socket>), so the user's own
+// tmux sessions and config are never touched. Task windows are named after the task title
+// and tagged with the @taskdeck_id window option, which is how they are found; the home
+// window is tagged @taskdeck_home. Windows are addressed by their @id, because a task id
+// contains a '.', which tmux would read as a pane separator.
 package tmux
 
 import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"taskdeck/internal/runner"
 )
 
-const taskOption = "@taskdeck_id"
+// Window options taskdeck sets on its windows; the status bar reads them too.
+const (
+	TaskOption = "@taskdeck_id"
+	KindOption = "@taskdeck_kind"
+	HomeOption = "@taskdeck_home"
+)
 
-// Client drives tmux for one taskdeck session.
+// windowNameLimit keeps long task titles from crowding the status bar.
+const windowNameLimit = 40
+
+// Client drives one tmux session on taskdeck's own server.
 type Client struct {
 	Runner  runner.Runner
+	Socket  string
 	Session string
 	Inside  func() bool
 }
 
-// IsInsideTmux reports whether taskdeck itself runs inside tmux.
-func IsInsideTmux() bool {
-	return os.Getenv("TMUX") != ""
+// WindowSpec describes a task window to open.
+type WindowSpec struct {
+	TaskID  string
+	Title   string
+	Kind    string
+	Dir     string
+	Command []string
+}
+
+// IsInsideServer reports whether this process runs inside the tmux server named socket: the
+// first field of $TMUX is the server's socket path.
+func IsInsideServer(socket string) bool {
+	socketPath, _, _ := strings.Cut(os.Getenv("TMUX"), ",")
+	return socketPath != "" && filepath.Base(socketPath) == socket
+}
+
+func (client Client) arguments(arguments ...string) []string {
+	if client.Socket == "" {
+		return arguments
+	}
+	return append([]string{"-L", client.Socket}, arguments...)
 }
 
 func (client Client) run(ctx context.Context, arguments ...string) (string, error) {
-	return client.Runner.Run(ctx, runner.Command{Name: "tmux", Arguments: arguments})
+	return client.Runner.Run(ctx, runner.Command{Name: "tmux", Arguments: client.arguments(arguments...)})
+}
+
+// AttachArguments is the tmux argument list that attaches to the session.
+func (client Client) AttachArguments() []string {
+	return client.arguments("attach-session", "-t", client.sessionTarget())
 }
 
 func (client Client) sessionTarget() string {
 	return "=" + client.Session
 }
 
-func (client Client) sessionExists(ctx context.Context) bool {
+// SessionExists reports whether the taskdeck session is running.
+func (client Client) SessionExists(ctx context.Context) bool {
 	_, err := client.run(ctx, "has-session", "-t", client.sessionTarget())
 	return err == nil
 }
 
-// FindWindow returns the id (@N) of the task's window when the session and window exist.
-func (client Client) FindWindow(ctx context.Context, taskID string) (string, bool, error) {
-	if !client.sessionExists(ctx) {
-		return "", false, nil
+// StartServer starts the server with configPath and creates the session, whose first
+// window is home running homeCommand. environment is the server's environment, so
+// variables taskdeck must not pass to agents can be left out of it.
+func (client Client) StartServer(ctx context.Context, configPath, dir string, homeCommand, environment []string) (string, error) {
+	arguments := append([]string{"-f", configPath}, client.arguments(
+		"new-session", "-d", "-P", "-F", "#{window_id}", "-s", client.Session, "-n", "home", "-c", dir)...)
+	output, err := client.Runner.Run(ctx, runner.Command{Name: "tmux",
+		Arguments: append(arguments, homeCommand...), Env: environment})
+	if err != nil {
+		return "", err
+	}
+	windowID := strings.TrimSpace(output)
+	return windowID, client.tagWindow(ctx, windowID, map[string]string{HomeOption: "1"})
+}
+
+// SourceConfig reloads the managed config into a running server.
+func (client Client) SourceConfig(ctx context.Context, configPath string) error {
+	_, err := client.run(ctx, "source-file", configPath)
+	return err
+}
+
+// window is one row of list-windows.
+type window struct {
+	id     string
+	name   string
+	taskID string
+	isHome bool
+}
+
+func (client Client) listWindows(ctx context.Context) ([]window, error) {
+	if !client.SessionExists(ctx) {
+		return nil, nil
 	}
 	output, err := client.run(ctx, "list-windows", "-t", client.sessionTarget(),
-		"-F", "#{window_id}\t#{window_name}\t#{"+taskOption+"}")
+		"-F", "#{window_id}\t#{window_name}\t#{"+TaskOption+"}\t#{"+HomeOption+"}")
+	if err != nil {
+		return nil, err
+	}
+	var windows []window
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Split(strings.TrimRight(line, "\r"), "\t")
+		if len(fields) < 2 || fields[0] == "" {
+			continue
+		}
+		for len(fields) < 4 {
+			fields = append(fields, "")
+		}
+		windows = append(windows, window{id: fields[0], name: fields[1], taskID: fields[2],
+			isHome: fields[3] == "1"})
+	}
+	return windows, nil
+}
+
+// FindWindow returns the id (@N) of the task's window when it exists. Windows from before
+// tagging are matched by their name, which was the task id.
+func (client Client) FindWindow(ctx context.Context, taskID string) (string, bool, error) {
+	windows, err := client.listWindows(ctx)
 	if err != nil {
 		return "", false, err
 	}
-	for _, line := range strings.Split(output, "\n") {
-		fields := strings.Split(strings.TrimRight(line, "\r"), "\t")
-		if len(fields) < 2 {
-			continue
-		}
-		isTagged := len(fields) > 2 && fields[2] == taskID
-		if isTagged || fields[1] == taskID {
-			return fields[0], true, nil
+	for _, candidate := range windows {
+		if candidate.taskID == taskID || candidate.name == taskID {
+			return candidate.id, true, nil
 		}
 	}
 	return "", false, nil
 }
 
-// OpenWindow creates the task's window in dir running command (the default shell when
-// command is empty), creating the taskdeck session first when needed, and returns the
-// window's id. The window is created in the background; Select shows it.
-func (client Client) OpenWindow(ctx context.Context, taskID, dir string, command []string) (string, error) {
-	var arguments []string
-	if client.sessionExists(ctx) {
-		arguments = []string{"new-window", "-d", "-P", "-F", "#{window_id}",
-			"-t", client.sessionTarget() + ":", "-n", taskID, "-c", dir}
-	} else {
-		arguments = []string{"new-session", "-d", "-P", "-F", "#{window_id}",
-			"-s", client.Session, "-n", taskID, "-c", dir}
+// FindHome returns the id of the home window when it exists.
+func (client Client) FindHome(ctx context.Context) (string, bool, error) {
+	windows, err := client.listWindows(ctx)
+	if err != nil {
+		return "", false, err
 	}
-	output, err := client.run(ctx, append(arguments, command...)...)
+	for _, candidate := range windows {
+		if candidate.isHome {
+			return candidate.id, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// OpenHome creates the home window in front of every other window.
+func (client Client) OpenHome(ctx context.Context, dir string, homeCommand []string) (string, error) {
+	output, err := client.run(ctx, append([]string{"new-window", "-b", "-d", "-P", "-F", "#{window_id}",
+		"-t", client.sessionTarget() + ":^", "-n", "home", "-c", dir}, homeCommand...)...)
 	if err != nil {
 		return "", err
 	}
 	windowID := strings.TrimSpace(output)
-	if !strings.HasPrefix(windowID, "@") {
-		return "", errors.New("tmux did not report the new window's id")
-	}
-	if _, err := client.run(ctx, "set-option", "-w", "-t", windowID, taskOption, taskID); err != nil {
-		return "", err
-	}
-	return windowID, nil
+	return windowID, client.tagWindow(ctx, windowID, map[string]string{HomeOption: "1"})
 }
 
-// Select makes the window current in the taskdeck session and, when taskdeck runs inside
-// tmux, switches this client to that session. The switch is best effort: the window is
-// already current, and a client-less run (a script inside tmux) has nothing to switch.
+// OpenWindow creates the task's window running spec.Command (the default shell when it is
+// empty), creating the session first when needed, and returns the window's id. The window
+// is created in the background; Select shows it.
+func (client Client) OpenWindow(ctx context.Context, spec WindowSpec) (string, error) {
+	name := windowName(spec)
+	var arguments []string
+	if client.SessionExists(ctx) {
+		arguments = []string{"new-window", "-d", "-P", "-F", "#{window_id}",
+			"-t", client.sessionTarget() + ":", "-n", name, "-c", spec.Dir}
+	} else {
+		arguments = []string{"new-session", "-d", "-P", "-F", "#{window_id}",
+			"-s", client.Session, "-n", name, "-c", spec.Dir}
+	}
+	output, err := client.run(ctx, append(arguments, spec.Command...)...)
+	if err != nil {
+		return "", err
+	}
+	windowID := strings.TrimSpace(output)
+	return windowID, client.tagWindow(ctx, windowID, map[string]string{
+		TaskOption: spec.TaskID, KindOption: spec.Kind})
+}
+
+func windowName(spec WindowSpec) string {
+	name := strings.Join(strings.Fields(spec.Title), " ")
+	if name == "" {
+		return spec.TaskID
+	}
+	if runes := []rune(name); len(runes) > windowNameLimit {
+		name = string(runes[:windowNameLimit-1]) + "…"
+	}
+	return name
+}
+
+func (client Client) tagWindow(ctx context.Context, windowID string, options map[string]string) error {
+	if !strings.HasPrefix(windowID, "@") {
+		return errors.New("tmux did not report the new window's id")
+	}
+	for _, name := range []string{TaskOption, KindOption, HomeOption} {
+		value, ok := options[name]
+		if !ok {
+			continue
+		}
+		if _, err := client.run(ctx, "set-option", "-w", "-t", windowID, name, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Select makes the window current in the taskdeck session and, when this process runs
+// inside the taskdeck server, switches its client there too. The switch is best effort: the
+// window is already current, and a client-less run (a script) has nothing to switch.
 func (client Client) Select(ctx context.Context, windowID string) error {
 	if _, err := client.run(ctx, "select-window", "-t", windowID); err != nil {
 		return err
@@ -102,7 +230,31 @@ func (client Client) Select(ctx context.Context, windowID string) error {
 	return nil
 }
 
-// AttachCommand is what to run from outside tmux to see the session.
+// KillWindow closes a window and whatever runs in it.
+func (client Client) KillWindow(ctx context.Context, windowID string) error {
+	_, err := client.run(ctx, "kill-window", "-t", windowID)
+	return err
+}
+
+// SetGlobalOption sets a user option (such as the status bar's need-you count).
+func (client Client) SetGlobalOption(ctx context.Context, name, value string) error {
+	_, err := client.run(ctx, "set-option", "-g", name, value)
+	return err
+}
+
+// DisplayMessage shows a short message in the status line of attached clients.
+func (client Client) DisplayMessage(ctx context.Context, message string) error {
+	_, err := client.run(ctx, "display-message", "-d", "4000", strings.ReplaceAll(message, "#", "##"))
+	return err
+}
+
+// DetachClients detaches everyone attached to the session; agents keep running.
+func (client Client) DetachClients(ctx context.Context) error {
+	_, err := client.run(ctx, "detach-client", "-s", client.sessionTarget())
+	return err
+}
+
+// AttachCommand is what to run from a plain terminal to see the session.
 func (client Client) AttachCommand() string {
-	return "tmux attach -t " + client.Session
+	return "tmux " + strings.Join(client.AttachArguments(), " ")
 }

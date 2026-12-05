@@ -112,7 +112,7 @@ func (app *App) startAgent(ctx context.Context, task *store.Task, request AddReq
 		}
 		arguments = append(arguments, "--", app.investigationPrompt(ticket))
 	}
-	windowID, err := app.Tmux.OpenWindow(ctx, task.ID, *task.Worktree, app.claudeCommand(arguments...))
+	windowID, err := app.openTaskWindow(ctx, *task, *task.Worktree, app.claudeCommand(arguments...))
 	if err != nil {
 		return AddResult{}, err
 	}

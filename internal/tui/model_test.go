@@ -45,6 +45,7 @@ func newTestApplication(t *testing.T) *app.App {
 		Tmux:               tmux.Client{Runner: fake, Session: "taskdeck", Inside: func() bool { return false }},
 		LookPath:           func(file string) (string, error) { return "/usr/bin/" + file, nil },
 		SpawnBrief:         func(string) error { return nil },
+		PrepareWorkspace:   func(context.Context) error { return nil },
 		Now:                func() time.Time { return testNow },
 	}
 }
@@ -216,7 +217,7 @@ func TestResumeOutsideTmuxQuitsWithAttachCommand(t *testing.T) {
 	application := newTestApplication(t)
 	addTask(t, application, "Send update", store.KindEmail)
 	model := press(t, openModel(t, application), key("enter"))
-	if !strings.Contains(model.ExitMessage(), "run: tmux attach -t taskdeck") {
+	if !strings.Contains(model.ExitMessage(), "run: tmux attach-session -t =taskdeck") {
 		t.Errorf("exit message = %q", model.ExitMessage())
 	}
 }

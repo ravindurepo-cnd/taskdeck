@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"taskdeck/internal/store"
+	"taskdeck/internal/tmux"
 )
 
 // ResumeResult says where the task's window is and how to reach it.
@@ -46,7 +47,7 @@ func (app *App) Resume(ctx context.Context, id string) (ResumeResult, error) {
 	if !found {
 		app.LinkNewSessions(*task)
 		plan := app.planWindow(*task)
-		if windowID, err = app.Tmux.OpenWindow(ctx, task.ID, plan.dir, plan.command); err != nil {
+		if windowID, err = app.openTaskWindow(ctx, *task, plan.dir, plan.command); err != nil {
 			return result, err
 		}
 		result.Started = plan.description
@@ -99,6 +100,17 @@ func (app *App) planWindow(task store.Task) windowPlan {
 		description:  "new claude session seeded with the brief",
 		newSessionID: newSessionID,
 	}
+}
+
+// openTaskWindow opens the task's window inside a running workspace, so it always has the
+// home window and the status bar beside it.
+func (app *App) openTaskWindow(ctx context.Context, task store.Task, dir string, command []string) (string, error) {
+	if err := app.PrepareWorkspace(ctx); err != nil {
+		return "", err
+	}
+	return app.Tmux.OpenWindow(ctx, tmux.WindowSpec{
+		TaskID: task.ID, Title: task.Title, Kind: task.Kind, Dir: dir, Command: command,
+	})
 }
 
 // linkStartedSession records a session taskdeck has just started in dir.
