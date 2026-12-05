@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"taskdeck/internal/store"
 	"taskdeck/internal/tmux"
@@ -29,7 +30,9 @@ type windowPlan struct {
 
 // Resume brings a task back: it clears a passed wake time, opens the task's tmux window (or
 // selects it when it is already open) and unparks the task. Outside tmux the window is still
-// prepared, and the result carries the command that shows it.
+// prepared, and the result carries the command that shows it. It refuses to start a chat in
+// a folder where claude is already running (another terminal, or an older taskdeck), since
+// two agents writing one session would corrupt it.
 func (app *App) Resume(ctx context.Context, id string) (ResumeResult, error) {
 	task, err := app.Store.Load(id)
 	if err != nil {
@@ -47,6 +50,10 @@ func (app *App) Resume(ctx context.Context, id string) (ResumeResult, error) {
 	if !found {
 		app.LinkNewSessions(*task)
 		plan := app.planWindow(*task)
+		if len(plan.command) > 0 && app.isClaudeRunningIn(ctx, plan.dir) {
+			return result, fmt.Errorf("%s already has a claude running in %s, outside this workspace; "+
+				"finish or close that chat first, then open it here", task.Title, tildePath(plan.dir))
+		}
 		if windowID, err = app.openTaskWindow(ctx, *task, plan.dir, plan.command); err != nil {
 			return result, err
 		}
@@ -120,6 +127,13 @@ func (app *App) linkStartedSession(taskID, sessionID, dir string) {
 		app.logEvent(taskID, "link_session", map[string]any{"session_id": sessionID,
 			"found": "started"})
 	}
+}
+
+func tildePath(path string) string {
+	if userHome, err := os.UserHomeDir(); err == nil && strings.HasPrefix(path, userHome) {
+		return "~" + strings.TrimPrefix(path, userHome)
+	}
+	return path
 }
 
 func shortSessionID(sessionID string) string {

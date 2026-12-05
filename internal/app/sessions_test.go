@@ -146,3 +146,27 @@ func TestNewSessionsInWorktreeAreLinkedAndUsed(t *testing.T) {
 		t.Errorf("parked = %+v, %v", parked, err)
 	}
 }
+
+func TestResumeRefusesWhenTheChatIsOpenElsewhere(t *testing.T) {
+	application := newTestApp(t)
+	task, worktree := codeTaskWithSession(t, application, "session-1")
+	claudetest.Write(t, application.ClaudeProjectsRoot, worktree, "session-1",
+		claudetest.UserPrompt("go", testNow.Add(-time.Hour)))
+	server := newFakeTmuxServer()
+	fakeRunnerOf(application).Respond = func(command runner.Command) (string, error) {
+		if command.Name == "lsof" {
+			return "p4242\nn" + worktree + "\n", nil
+		}
+		return server.respond(command)
+	}
+	_, err := application.Resume(context.Background(), task.ID)
+	if err == nil || !strings.Contains(err.Error(), "already has a claude running") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, opened := fakeRunnerOf(application).Find("tmux -L taskdeck new-"); opened {
+		t.Error("a second chat was started")
+	}
+	if !loadTask(t, application, task.ID).Parked {
+		t.Error("task unparked although nothing opened")
+	}
+}
