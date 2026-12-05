@@ -31,10 +31,7 @@ func (app *App) LinkNewSessions(task store.Task) int {
 		known[link.SessionID] = true
 	}
 	linked := 0
-	for _, session := range claude.SessionsStartedIn(app.ClaudeProjectsRoot, *task.Worktree) {
-		if known[session.SessionID] {
-			continue
-		}
+	for _, session := range claude.SessionsRecordingDir(app.ClaudeProjectsRoot, *task.Worktree, known) {
 		link := store.SessionLink{SessionID: session.SessionID, Created: app.Now(),
 			Worktree: *task.Worktree}
 		if app.Store.LinkSession(task.ID, link) == nil {

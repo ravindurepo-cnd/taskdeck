@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -30,6 +31,10 @@ const usage = `usage:
   taskdeck edit <id> [--title "…"] [--next "…"] [--due "12/10/26 17:00" | --due none]
         [--priority 1-3]
   taskdeck done <id>             mark done and move the folder to archive/
+  taskdeck adopt <worktree> [--title "…"] [--kind code]
+                                 bring an existing git worktree in as a parked task, with
+                                 its Claude Code sessions linked and a brief written
+  taskdeck adopt --scan <repo>   list the repo's worktrees that are not tasks yet, then pick
   taskdeck sync                  refresh status lines from linked sessions
   taskdeck doctor                check tmux, claude, git; report broken tasks
   taskdeck brief <id>            rewrite the task's brief.md now (park does this when due)
@@ -71,6 +76,8 @@ func run(arguments []string) int {
 		return runBrief(application, rest)
 	case "done":
 		return runDone(application, rest)
+	case "adopt":
+		return runAdopt(application, rest)
 	case "sync":
 		return runSync(application)
 	case "doctor":
@@ -301,6 +308,94 @@ func runDone(application *app.App, arguments []string) int {
 	}
 	fmt.Println(app.DescribeDone(*task))
 	return 0
+}
+
+func runAdopt(application *app.App, arguments []string) int {
+	line, err := parseCommandLine(arguments, []string{"title", "kind", "scan"}, nil)
+	if err != nil {
+		return failUsage(err.Error())
+	}
+	if repo := line.values["scan"]; repo != "" {
+		return runAdoptScan(application, repo)
+	}
+	if len(line.positionals) != 1 {
+		return failUsage("adopt needs a worktree path, or --scan <repo>")
+	}
+	request := app.AdoptRequest{Path: line.positionals[0], Title: line.values["title"], Kind: line.values["kind"]}
+	if err := adoptAndReport(application, request); err != nil {
+		return fail(err)
+	}
+	return 0
+}
+
+func adoptAndReport(application *app.App, request app.AdoptRequest) error {
+	result, err := application.Adopt(context.Background(), request)
+	if err != nil {
+		return err
+	}
+	if result.AlreadyAdopted {
+		fmt.Printf("%s  already a task: %s\n", result.Task.ID, result.Task.Title)
+		return nil
+	}
+	fmt.Printf("%s  adopted %s (%d session(s) linked)\n", result.Task.ID, result.Task.Title, result.SessionsLinked)
+	fmt.Printf("    next action: %s\n", valueOr(result.Task.NextAction, "(none yet)"))
+	if result.BriefError != nil {
+		fmt.Printf("    brief: not written (%v); brief.md left empty\n", result.BriefError)
+	}
+	return nil
+}
+
+// runAdoptScan lists adoptable worktrees, asks which to adopt, and adopts them in order,
+// stopping at the first failure.
+func runAdoptScan(application *app.App, repo string) int {
+	candidates, err := application.ScanAdoptable(context.Background(), repo)
+	if err != nil {
+		return fail(err)
+	}
+	candidates = app.SortedCandidates(candidates)
+	if len(candidates) == 0 {
+		fmt.Println("every worktree of", repo, "is already a task")
+		return 0
+	}
+	for index, candidate := range candidates {
+		when := "no commits"
+		if !candidate.LastCommit.IsZero() {
+			when = candidate.LastCommit.Local().Format("01/02/06 15:04")
+		}
+		detail := fmt.Sprintf("%s   %d session(s)", when, candidate.Sessions)
+		if candidate.Missing {
+			detail = "missing on disk; run git worktree prune"
+		}
+		fmt.Printf("%3d  %-40s  %s\n     %s\n", index+1, candidate.Worktree.BranchName(), detail,
+			candidate.Worktree.Path)
+	}
+	fmt.Print("Adopt which? (e.g. 1,3-5 or all; enter for none): ")
+	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	selection, err := app.ParseSelection(answer, len(candidates))
+	if err != nil {
+		return fail(err)
+	}
+	var adopted []string
+	for _, position := range selection {
+		candidate := candidates[position-1]
+		fmt.Printf("adopting %s…\n", candidate.Worktree.BranchName())
+		if err := adoptAndReport(application, app.AdoptRequest{Path: candidate.Worktree.Path}); err != nil {
+			fmt.Fprintf(os.Stderr, "taskdeck: stopped at %d (%s): %v\n", position, candidate.Worktree.BranchName(), err)
+			if len(adopted) > 0 {
+				fmt.Fprintln(os.Stderr, "adopted before that:", strings.Join(adopted, ", "))
+			}
+			return 1
+		}
+		adopted = append(adopted, candidate.Worktree.BranchName())
+	}
+	return 0
+}
+
+func valueOr(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
 }
 
 func runSync(application *app.App) int {

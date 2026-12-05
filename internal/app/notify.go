@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -25,45 +24,29 @@ type Notification struct {
 	Body     string
 }
 
-// summaryCache keeps transcript summaries until the file changes, so refreshing every few
-// seconds only re-reads transcripts that grew.
+// summaryCache keeps one incremental reader per transcript, so refreshing every few seconds
+// only parses what each session appended since the last refresh.
 type summaryCache struct {
 	mutex   sync.Mutex
-	entries map[string]cachedSummary
-}
-
-type cachedSummary struct {
-	size    int64
-	modTime time.Time
-	summary claude.Summary
+	readers map[string]*claude.Reader
 }
 
 func newSummaryCache() *summaryCache {
-	return &summaryCache{entries: map[string]cachedSummary{}}
+	return &summaryCache{readers: map[string]*claude.Reader{}}
 }
 
 func (cache *summaryCache) read(path string) (claude.Summary, error) {
 	if cache == nil {
 		return claude.Read(path)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return claude.Summary{}, err
-	}
 	cache.mutex.Lock()
-	entry, ok := cache.entries[path]
-	cache.mutex.Unlock()
-	if ok && entry.size == info.Size() && entry.modTime.Equal(info.ModTime()) {
-		return entry.summary, nil
+	defer cache.mutex.Unlock()
+	reader, ok := cache.readers[path]
+	if !ok {
+		reader = claude.NewReader(path)
+		cache.readers[path] = reader
 	}
-	summary, err := claude.Read(path)
-	if err != nil {
-		return summary, err
-	}
-	cache.mutex.Lock()
-	cache.entries[path] = cachedSummary{size: info.Size(), modTime: info.ModTime(), summary: summary}
-	cache.mutex.Unlock()
-	return summary, nil
+	return reader.Update()
 }
 
 // RefreshHome is one home-screen refresh: sync sessions, alert about what newly needs the

@@ -75,6 +75,7 @@ type Summary struct {
 	Path          string
 	ModTime       time.Time
 	Messages      int
+	FirstActivity time.Time
 	LastActivity  time.Time
 	LastAgentText string
 	LastAgentAt   time.Time
@@ -119,47 +120,84 @@ type conversationalEntry struct {
 	isNoise      bool
 }
 
-// Read scans a transcript once. Messages counts every user and assistant entry outside
-// side chains, tool calls included, because they fill the context as much as prose does.
-// WaitingOnUser is true when the agent's last turn ended (or the user interrupted it) and
-// nothing was sent since.
+// Reader summarises one transcript incrementally: each Update parses only the complete
+// lines appended since the last one, so a long session that keeps growing is cheap to
+// follow. A file that shrank (rewritten) is read again from the start.
+type Reader struct {
+	path                string
+	summary             Summary
+	lastWasFinishedTurn bool
+	offset              int64
+}
+
+// NewReader starts a reader at the beginning of the transcript.
+func NewReader(path string) *Reader {
+	return &Reader{path: path, summary: Summary{Path: path}}
+}
+
+// Read summarises a whole transcript once.
 func Read(path string) (Summary, error) {
-	summary := Summary{Path: path}
-	info, err := os.Stat(path)
+	return NewReader(path).Update()
+}
+
+// Update reads what was appended and returns the summary. Messages counts every user and
+// assistant entry outside side chains, tool calls included, because they fill the context
+// as much as prose does. WaitingOnUser is true when the agent's last turn ended (or the
+// user interrupted it) and nothing was sent since.
+func (reader *Reader) Update() (Summary, error) {
+	info, err := os.Stat(reader.path)
 	if err != nil {
-		return summary, err
+		return reader.summary, err
 	}
-	summary.ModTime = info.ModTime()
-	lastWasFinishedTurn := false
-	err = eachConversationalEntry(path, func(conversational conversationalEntry) {
-		entry := conversational.entry
-		if conversational.isNoise {
-			if strings.HasPrefix(conversational.text, interruptionPrefix) {
-				lastWasFinishedTurn = true
-			}
-			return
+	if info.Size() < reader.offset {
+		*reader = *NewReader(reader.path)
+	}
+	if info.Size() > reader.offset {
+		consumed, err := readCompleteLines(reader.path, reader.offset, reader.visit)
+		reader.offset += consumed
+		if err != nil {
+			return reader.summary, err
 		}
-		summary.Messages++
-		if entry.Timestamp.After(summary.LastActivity) {
-			summary.LastActivity = entry.Timestamp
+	}
+	reader.summary.ModTime = info.ModTime()
+	reader.summary.WaitingOnUser = reader.lastWasFinishedTurn
+	return reader.summary, nil
+}
+
+func (reader *Reader) visit(line []byte) {
+	conversational, ok := parseConversationalLine(line)
+	if !ok {
+		return
+	}
+	entry := conversational.entry
+	summary := &reader.summary
+	if conversational.isNoise {
+		if strings.HasPrefix(conversational.text, interruptionPrefix) {
+			reader.lastWasFinishedTurn = true
 		}
-		if entry.Type == "assistant" {
-			lastWasFinishedTurn = entry.Message.StopReason == "end_turn" ||
-				entry.Message.StopReason == "stop_sequence"
-			if conversational.text != "" {
-				summary.LastAgentText = conversational.text
-				summary.LastAgentAt = entry.Timestamp
-			}
-			return
+		return
+	}
+	summary.Messages++
+	if summary.FirstActivity.IsZero() || entry.Timestamp.Before(summary.FirstActivity) {
+		summary.FirstActivity = entry.Timestamp
+	}
+	if entry.Timestamp.After(summary.LastActivity) {
+		summary.LastActivity = entry.Timestamp
+	}
+	if entry.Type == "assistant" {
+		reader.lastWasFinishedTurn = entry.Message.StopReason == "end_turn" ||
+			entry.Message.StopReason == "stop_sequence"
+		if conversational.text != "" {
+			summary.LastAgentText = conversational.text
+			summary.LastAgentAt = entry.Timestamp
 		}
-		lastWasFinishedTurn = false
-		if !conversational.isToolResult && conversational.text != "" {
-			summary.LastUserText = conversational.text
-			summary.PromptTimes = append(summary.PromptTimes, entry.Timestamp)
-		}
-	})
-	summary.WaitingOnUser = lastWasFinishedTurn
-	return summary, err
+		return
+	}
+	reader.lastWasFinishedTurn = false
+	if !conversational.isToolResult && conversational.text != "" {
+		summary.LastUserText = conversational.text
+		summary.PromptTimes = append(summary.PromptTimes, entry.Timestamp)
+	}
 }
 
 // Tail renders the last count prose messages as "user: …" and "assistant: …" lines,
@@ -182,48 +220,52 @@ func Tail(path string, count int) ([]string, error) {
 	return lines, err
 }
 
-// WorkDirOf returns the working directory recorded in the transcript's first entries.
-func WorkDirOf(path string) string {
-	file, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	for lineNumber := 0; lineNumber < 50 && scanner.Scan(); lineNumber++ {
-		var entry transcriptEntry
-		if json.Unmarshal(scanner.Bytes(), &entry) == nil && entry.Cwd != "" {
-			return entry.Cwd
+// eachConversationalEntry calls visit for every user and assistant entry that is not
+// meta or a side chain, in file order.
+func eachConversationalEntry(path string, visit func(conversationalEntry)) error {
+	_, err := readCompleteLines(path, 0, func(line []byte) {
+		if conversational, ok := parseConversationalLine(line); ok {
+			visit(conversational)
 		}
-	}
-	return ""
+	})
+	return err
 }
 
-// eachConversationalEntry calls visit for every user and assistant entry that is not
-// meta or a side chain, in file order. Lines are pre-filtered on the raw bytes because a
-// long transcript is mostly attachments and tool output that taskdeck never reads.
-func eachConversationalEntry(path string, visit func(conversationalEntry)) error {
+// readCompleteLines calls visit for each newline-terminated line from offset on and returns
+// how many bytes it consumed; a last line still being written is left for the next read.
+func readCompleteLines(path string, offset int64, visit func([]byte)) (int64, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer file.Close()
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return 0, err
+	}
 	reader := bufio.NewReaderSize(file, 1<<20)
+	var consumed int64
 	for {
 		line, readErr := reader.ReadBytes('\n')
-		if bytes.Contains(line, []byte(`"user"`)) || bytes.Contains(line, []byte(`"assistant"`)) {
-			if conversational, ok := parseConversationalEntry(line); ok {
-				visit(conversational)
-			}
+		if len(line) > 0 && line[len(line)-1] == '\n' {
+			consumed += int64(len(line))
+			visit(line)
 		}
 		if errors.Is(readErr, io.EOF) {
-			return nil
+			return consumed, nil
 		}
 		if readErr != nil {
-			return readErr
+			return consumed, readErr
 		}
 	}
+}
+
+// parseConversationalLine pre-filters on the raw bytes, because a long transcript is mostly
+// attachments and tool output that taskdeck never reads.
+func parseConversationalLine(line []byte) (conversationalEntry, bool) {
+	if !bytes.Contains(line, []byte(`"user"`)) && !bytes.Contains(line, []byte(`"assistant"`)) {
+		return conversationalEntry{}, false
+	}
+	return parseConversationalEntry(line)
 }
 
 func parseConversationalEntry(line []byte) (conversationalEntry, bool) {
@@ -291,23 +333,20 @@ type SessionFile struct {
 	ModTime   time.Time
 }
 
-// SessionsStartedIn lists transcripts of sessions started in workDir, newest first. A file
-// whose recorded working directory is a different one is skipped, because two directories
-// can encode to the same folder name.
-func SessionsStartedIn(root, workDir string) []SessionFile {
+// SessionsRecordingDir lists the transcripts in workDir's project folder that record workDir
+// itself as a working directory on at least one entry, newest first. A session can start
+// elsewhere and move into a worktree, and two directories can encode to the same folder, so
+// the recorded path is what counts. Session ids in skip are not read at all.
+func SessionsRecordingDir(root, workDir string, skip map[string]bool) []SessionFile {
 	matches, _ := filepath.Glob(filepath.Join(ProjectDir(root, workDir), "*.jsonl"))
 	var sessions []SessionFile
 	for _, path := range matches {
 		sessionID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		if !IsSessionID(sessionID) {
-			continue
-		}
-		recorded := WorkDirOf(path)
-		if recorded != "" && filepath.Clean(recorded) != filepath.Clean(workDir) {
+		if !IsSessionID(sessionID) || skip[sessionID] {
 			continue
 		}
 		info, err := os.Stat(path)
-		if err != nil {
+		if err != nil || !recordsWorkDir(path, workDir) {
 			continue
 		}
 		sessions = append(sessions, SessionFile{SessionID: sessionID, Path: path, ModTime: info.ModTime()})
@@ -316,4 +355,29 @@ func SessionsStartedIn(root, workDir string) []SessionFile {
 		return sessions[first].ModTime.After(sessions[second].ModTime)
 	})
 	return sessions
+}
+
+// recordsWorkDir searches the raw bytes for "cwd":"<workDir>", which is far cheaper than
+// decoding a transcript that can run to hundreds of megabytes.
+func recordsWorkDir(path, workDir string) bool {
+	needle := []byte(`"cwd":"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(filepath.Clean(workDir)) + `"`)
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	buffer := make([]byte, 1<<20)
+	carry := 0
+	for {
+		count, readErr := file.Read(buffer[carry:])
+		window := buffer[:carry+count]
+		if bytes.Contains(window, needle) {
+			return true
+		}
+		if readErr != nil {
+			return false
+		}
+		carry = min(len(needle)-1, len(window))
+		copy(buffer, window[len(window)-carry:])
+	}
 }

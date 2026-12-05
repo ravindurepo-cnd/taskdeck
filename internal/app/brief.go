@@ -89,6 +89,9 @@ func (app *App) briefInput(task store.Task) string {
 		"Recent status lines, oldest first:\n" + valueOr(app.recentStatusLines(task.ID), "(none)"),
 		"Last transcript lines:\n" + valueOr(app.recentTranscriptLines(task), "(no transcript)"),
 	}
+	if session, ok := app.currentSession(task); ok && session.hasTranscript {
+		sections = append(sections, "Full transcript, to mention by path if useful: "+session.transcriptPath)
+	}
 	return strings.Join(sections, "\n\n") + "\n"
 }
 
