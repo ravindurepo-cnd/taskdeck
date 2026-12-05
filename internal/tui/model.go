@@ -568,32 +568,61 @@ func (model Model) doneCommand(current *form) tea.Cmd {
 	})
 }
 
+// updateCommand reads typed words in the background (it can take a few seconds), or applies
+// a quick choice straight away.
 func (model Model) updateCommand(current *form) (tea.Cmd, error) {
 	application := model.application
-	next := current.text("next")
-	request := app.UpdateRequest{Text: current.text("text"), NextAction: &next,
-		Turn: app.Turn(current.choice("turn"))}
-	if request.Text == "" {
-		current.focusField("text")
-		return nil, errorText("say what happened")
-	}
-	if checkText := current.text("check"); checkText != "" {
-		checkBack, err := app.ParseWakeTime(checkText, application.Now())
-		if err != nil {
-			current.focusField("check")
-			return nil, err
+	text, quick, targetID := current.text("text"), current.choice("quick"), current.targetID
+	if quick == "words" {
+		if text == "" {
+			current.focusField("text")
+			return nil, errorText("say what happened, or pick one of the quick choices")
 		}
-		request.CheckBack = &checkBack
+		return runOperation(func() (operationFinishedMessage, error) {
+			outcome, err := application.UpdateFromWords(context.Background(), targetID, text)
+			if err != nil {
+				return operationFinishedMessage{}, err
+			}
+			return operationFinishedMessage{text: app.DescribeUpdateOutcome(outcome, application.Now()),
+				selectID: targetID}, nil
+		}), nil
 	}
-	targetID := current.targetID
+	request := quickUpdate(quick, text, application.Now())
 	return runOperation(func() (operationFinishedMessage, error) {
 		task, err := application.LogUpdate(targetID, request)
 		if err != nil {
 			return operationFinishedMessage{}, err
 		}
-		return operationFinishedMessage{text: app.DescribeUpdate(*task, application.Now()),
-			selectID: task.ID}, nil
+		return operationFinishedMessage{text: app.DescribeUpdate(*task, application.Now()), selectID: task.ID}, nil
 	}), nil
+}
+
+// quickUpdate turns a quick choice (and any typed note) into an update.
+func quickUpdate(quick, text string, now time.Time) app.UpdateRequest {
+	checkBackIn := func(duration time.Duration) *time.Time {
+		moment := now.Add(duration)
+		return &moment
+	}
+	switch quick {
+	case "mine":
+		return app.UpdateRequest{Text: valueOr(text, "My move"), Turn: app.TurnMine}
+	case "wait15":
+		return app.UpdateRequest{Text: valueOr(text, "Waiting; checking back in 15 minutes"), Turn: app.TurnOthers,
+			CheckBack: checkBackIn(15 * time.Minute)}
+	case "wait60":
+		return app.UpdateRequest{Text: valueOr(text, "Waiting; checking back in an hour"), Turn: app.TurnOthers,
+			CheckBack: checkBackIn(time.Hour)}
+	default:
+		tomorrow, _ := timeutil.ParseTime("tomorrow 09:00", now)
+		return app.UpdateRequest{Text: valueOr(text, "Back to it tomorrow"), Turn: app.TurnOthers, CheckBack: &tomorrow}
+	}
+}
+
+func valueOr(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
 }
 
 func (model Model) editCommand(current *form) (tea.Cmd, error) {

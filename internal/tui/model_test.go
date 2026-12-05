@@ -91,6 +91,8 @@ func key(name string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyTab}
 	case "ctrl+u":
 		return tea.KeyMsg{Type: tea.KeyCtrlU}
+	case "right":
+		return tea.KeyMsg{Type: tea.KeyRight}
 	}
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(name)}
 }
@@ -193,7 +195,7 @@ func TestEnterOnNonCodeTaskOpensUpdateAndReRanks(t *testing.T) {
 		t.Fatal("enter did not open the update dialog")
 	}
 	model = press(t, model, typed("Priya sent the numbers")...)
-	model = press(t, model, key("tab"), key("tab"), key("m"), key("enter"))
+	model = press(t, model, key("tab"), key("right"), key("enter"))
 	updated, _ := application.Store.Load(task.ID)
 	if !updated.NeedsMe || updated.StatusLine != "Priya sent the numbers" {
 		t.Errorf("updated = %+v", updated)
@@ -208,7 +210,7 @@ func TestUpdateNeedsText(t *testing.T) {
 	application, _ := newTestApplication(t, false)
 	addTask(t, application, "x", store.KindOther)
 	model := press(t, openModel(application), key("u"), key("enter"))
-	if model.form == nil || model.form.err != "say what happened" {
+	if model.form == nil || model.form.err != "say what happened, or pick one of the quick choices" {
 		t.Errorf("form = %+v", model.form)
 	}
 }
@@ -403,4 +405,32 @@ func TestQLeavesTheWorkspaceWithoutQuitting(t *testing.T) {
 	if _, ok := fake.Find("tmux -L taskdeck detach-client -s =taskdeck"); !ok {
 		t.Errorf("q did not detach: %v", fake.CommandLines())
 	}
+}
+
+func TestUpdateInPlainWords(t *testing.T) {
+	application, _ := newTestApplication(t, false)
+	task := addTask(t, application, "Track 860", store.KindEmail)
+	model := press(t, openModel(application), key("u"))
+	model = press(t, model, typed("waiting on circle ci, check in 15 mins")...)
+	model = press(t, model, key("enter"))
+	updated, _ := application.Store.Load(task.ID)
+	if updated.NeedsMe || updated.WaitingOn != "circle ci" || updated.WakeAt == nil {
+		t.Fatalf("updated = %+v", updated)
+	}
+	view := plainView(model)
+	if !strings.Contains(view, "got it: waiting on circle ci, check back 00:44") || !strings.Contains(view, "back 00:44") {
+		t.Errorf("view:\n%s", view)
+	}
+}
+
+func TestQuickChoiceWaitsFifteenMinutes(t *testing.T) {
+	application, _ := newTestApplication(t, false)
+	task := addTask(t, application, "Quick", store.KindOther)
+	model := press(t, openModel(application), key("u"), key("tab"), key("right"), key("right"), key("enter"))
+	updated, _ := application.Store.Load(task.ID)
+	if updated.NeedsMe || updated.WakeAt == nil || !updated.WakeAt.Equal(testNow.Add(15*time.Minute)) ||
+		updated.StatusLine != "Waiting; checking back in 15 minutes" {
+		t.Errorf("updated = %+v", updated)
+	}
+	_ = model
 }

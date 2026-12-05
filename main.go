@@ -26,8 +26,10 @@ const usage = `usage:
   taskdeck list                  print the ranked list as plain text
   taskdeck park <id> [--wake "12/10/26 09:00"] [--note "text"]
   taskdeck resume <id>           open or select the task's tmux window
-  taskdeck update <id> "what happened" [--mine | --waiting] [--next "…"]
-        [--check-back "thu 09:00"]   record progress; --mine puts it at the top
+  taskdeck update <id> "what happened, in plain words"
+        [--mine | --waiting] [--next "…"] [--check-back "thu 09:00"]
+                                 without flags the words are read: whose move, what it
+                                 waits on, when to check back
   taskdeck edit <id> [--title "…"] [--next "…"] [--due "12/10/26 17:00" | --due none]
         [--priority 1-3]
   taskdeck done <id>             mark done and move the folder to archive/
@@ -145,6 +147,15 @@ func runUpdate(application *app.App, arguments []string) int {
 	id, err := application.Store.Resolve(line.positionals[0])
 	if err != nil {
 		return fail(err)
+	}
+	_, hasNext := line.values["next"]
+	if !line.switches["mine"] && !line.switches["waiting"] && !hasNext && line.values["check-back"] == "" {
+		outcome, err := application.UpdateFromWords(context.Background(), id, line.positionals[1])
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Println(app.DescribeUpdateOutcome(outcome, application.Now()))
+		return 0
 	}
 	request := app.UpdateRequest{Text: line.positionals[1]}
 	if line.switches["mine"] {

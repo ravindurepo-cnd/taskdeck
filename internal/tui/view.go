@@ -304,7 +304,7 @@ func (model Model) cardButtons(task store.Task) ([]string, []string) {
 		main = []button{{"open", "▶ Open chat", buttonPrimary}, {"update", "✎ Update", buttonSecondary},
 			{"needs", needsLabel, buttonSecondary}}
 	}
-	more := []button{{"edit", "✐ Edit", buttonSecondary}, {"park", "⏸ Park", buttonSecondary},
+	more := []button{{"edit", "✐ Details", buttonSecondary}, {"park", "⏸ Park", buttonSecondary},
 		{"done", "✓ Done", buttonSecondary}, {"link", "⇄ Link chat", buttonSecondary}}
 	render := func(buttons []button) []string {
 		var rendered []string
@@ -373,7 +373,7 @@ func (model Model) renderFooter(width int) string {
 		}
 		return " " + truncateText(style.Render(icon+oneLine(model.message)), width-2)
 	}
-	hints := [][2]string{{"↑↓", "move"}, {"⏎", "open"}, {"u", "update"}, {"e", "edit"}, {"p", "park"},
+	hints := [][2]string{{"↑↓", "move"}, {"⏎", "open"}, {"u", "update"}, {"e", "details"}, {"p", "park"},
 		{"d", "done"}, {"n", "needs me"}, {"a", "new"}, {"i", "import"}, {"/", "search"}, {"q", "leave"}}
 	switch {
 	case model.form != nil && model.form.kind == formLinkChat:

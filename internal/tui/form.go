@@ -335,21 +335,22 @@ func doneForm(task store.Task) *form {
 	}
 }
 
+// quickOptions answer Update in one click; "words" means read what was typed instead.
+var quickOptions = []choiceOption{
+	{"words", "My words"}, {"mine", "Mine"}, {"wait15", "Wait 15m"}, {"wait60", "Wait 1h"},
+	{"tomorrow", "Tomorrow"},
+}
+
+// updateForm asks what happened, in plain words, which are read into status, whose move it
+// is and when to check back; the quick choices skip the typing for the common answers.
 func updateForm(task store.Task) *form {
-	turn := "others"
-	if task.NeedsMe {
-		turn = "mine"
-	}
 	return &form{
 		kind:     formUpdate,
 		title:    "Update",
 		subtitle: task.Title,
 		fields: []*formField{
-			textField("text", "What happened?", "", "e.g. sent the draft, waiting for her numbers"),
-			textField("next", "Next action", task.NextAction, "what happens next"),
-			choiceField("turn", "Whose move is it?", []choiceOption{
-				{"mine", "Mine"}, {"others", "Waiting on others"}}, turn),
-			textField("check", "Check back (optional)", "", "thu 09:00 · +2h · 12/10/26 09:00"),
+			textField("text", "What happened?", "", "e.g. released the hold, waiting on CI, check in 15 min"),
+			choiceField("quick", "Or just pick", quickOptions, "words"),
 		},
 		submitLabel: "Save",
 		targetID:    task.ID,
@@ -369,7 +370,7 @@ func editForm(task store.Task) *form {
 	}
 	return &form{
 		kind:     formEdit,
-		title:    "Edit",
+		title:    "Details",
 		subtitle: task.Title,
 		fields: []*formField{
 			textField("title", "Title", task.Title, ""),

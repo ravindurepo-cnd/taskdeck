@@ -1,10 +1,13 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"taskdeck/internal/runner"
 	"taskdeck/internal/store"
 )
 
@@ -52,26 +55,87 @@ func TestUpdateWaitingOnOthersStaysInProgress(t *testing.T) {
 	}
 }
 
-func TestUpdateWithCheckBackParksUntilThen(t *testing.T) {
+func TestUpdateWithCheckBackWaitsInProgress(t *testing.T) {
 	application := newTestApp(t)
-	task := createTask(t, application, store.Task{Title: "Vendor reply"})
+	task := createTask(t, application, store.Task{Title: "Vendor reply", Parked: true})
 	thursday := time.Date(2026, 12, 10, 9, 0, 0, 0, testNow.Location())
 	updated, err := application.LogUpdate(task.ID, UpdateRequest{Text: "asked vendor", Turn: TurnOthers,
-		CheckBack: &thursday})
+		WaitingOn: "the vendor", CheckBack: &thursday})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !updated.Parked || updated.WakeAt == nil || !updated.WakeAt.Equal(thursday) {
+	if updated.Parked || updated.WakeAt == nil || !updated.WakeAt.Equal(thursday) || updated.WaitingOn != "the vendor" {
 		t.Errorf("updated = %+v", updated)
 	}
-	if groupAfter(t, application, task.ID) != store.GroupParked {
-		t.Error("a check-back time should park the task")
+	if groupAfter(t, application, task.ID) != store.GroupInProgress {
+		t.Error("a check-back wait should stay in progress")
 	}
 	if group, _ := store.Classify(*loadTask(t, application, task.ID), thursday, 24*time.Hour); group != store.GroupNeedsYou {
 		t.Error("the task should need me at its check-back time")
 	}
-	if DescribeUpdate(*updated, testNow) != "updated Vendor reply; check back Thu 09:00" {
+	if DescribeUpdate(*updated, testNow) != "updated Vendor reply; waiting on the vendor, check back Thu 09:00" {
 		t.Errorf("DescribeUpdate = %q", DescribeUpdate(*updated, testNow))
+	}
+}
+
+func TestUpdateFromWordsUsesTheModelsReading(t *testing.T) {
+	application := newTestApp(t)
+	task := createTask(t, application, store.Task{Title: "Track 860", NeedsMe: true})
+	fakeRunnerOf(application).Respond = func(command runner.Command) (string, error) {
+		if !strings.Contains(command.Stdin, "The update: released the hold, witign on circle ci, check in 15 mins") ||
+			!strings.Contains(command.Stdin, "Now: Sat 12/05/26 00:29") {
+			t.Errorf("input = %q", command.Stdin)
+		}
+		return `{"status": "Released the CircleCI hold; tests running", "next_action": "Check CircleCI results",
+			"whose_move": "others", "waiting_on": "CircleCI", "check_back_minutes": 15, "ambiguous": false}`, nil
+	}
+	outcome, err := application.UpdateFromWords(context.Background(), task.ID, "released the hold, witign on circle ci, check in 15 mins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := outcome.Task
+	if !outcome.Understood || updated.NeedsMe || updated.WaitingOn != "CircleCI" || updated.NextAction != "Check CircleCI results" ||
+		updated.StatusLine != "Released the CircleCI hold; tests running" || !updated.WakeAt.Equal(testNow.Add(15*time.Minute)) {
+		t.Errorf("outcome = %+v, task = %+v", outcome, updated)
+	}
+	if message := DescribeUpdateOutcome(outcome, testNow); message != "got it: waiting on CircleCI, check back 00:44 · next: Check CircleCI results" {
+		t.Errorf("message = %q", message)
+	}
+	events, _ := application.Store.Events(task.ID)
+	if last := events[len(events)-1]; last.Details["text"] != "released the hold, witign on circle ci, check in 15 mins" {
+		t.Errorf("the typed words were not kept: %+v", last)
+	}
+}
+
+func TestUpdateFromWordsFallsBackToRules(t *testing.T) {
+	application := newTestApp(t)
+	task := createTask(t, application, store.Task{Title: "Routes", NeedsMe: true})
+	fakeRunnerOf(application).Respond = func(runner.Command) (string, error) { return "", errors.New("offline") }
+	outcome, err := application.UpdateFromWords(context.Background(), task.ID, "waiting on circle ci, check in 15 mins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !outcome.Understood || outcome.Task.NeedsMe || outcome.Task.WaitingOn != "circle ci" ||
+		!outcome.Task.WakeAt.Equal(testNow.Add(15*time.Minute)) {
+		t.Errorf("task = %+v", outcome.Task)
+	}
+}
+
+func TestAmbiguousWordsKeepTheTasksPlace(t *testing.T) {
+	application := newTestApp(t)
+	task := createTask(t, application, store.Task{Title: "Doc", NeedsMe: true})
+	fakeRunnerOf(application).Respond = func(runner.Command) (string, error) {
+		return `{"status": "hmm", "whose_move": "", "ambiguous": true}`, nil
+	}
+	outcome, err := application.UpdateFromWords(context.Background(), task.ID, "hmm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Understood || !outcome.Task.NeedsMe || outcome.Task.StatusLine != "hmm" {
+		t.Errorf("outcome = %+v", outcome)
+	}
+	if !strings.Contains(DescribeUpdateOutcome(outcome, testNow), "its place in the list stayed the same") {
+		t.Errorf("message = %q", DescribeUpdateOutcome(outcome, testNow))
 	}
 }
 
