@@ -53,6 +53,10 @@ func (cache *summaryCache) read(path string) (claude.Summary, error) {
 // user, update the status bar's count, and load the board.
 func (app *App) RefreshHome(ctx context.Context) (Board, error) {
 	result, syncErr := app.Sync()
+	if app.Config.AutoSummaryEnabled() && len(result.FinishedTurns) > 0 {
+		app.summarizeTurnsInBackground(ctx, result.FinishedTurns)
+		result.NowWaiting = nil
+	}
 	board, err := app.LoadBoard()
 	if err != nil {
 		return board, err
@@ -84,15 +88,7 @@ func NeedsYouText(board Board) string {
 func (app *App) pendingNotifications(result SyncResult, board Board) []Notification {
 	var notifications []Notification
 	for _, task := range result.NowWaiting {
-		body := task.StatusLine
-		if body == "" {
-			body = "The agent finished and is waiting for you."
-		}
-		notifications = append(notifications, Notification{
-			Key:      task.ID + ":waiting:" + task.LastTouched.UTC().Format(time.RFC3339Nano),
-			Subtitle: task.Title + ": your move",
-			Body:     body,
-		})
+		notifications = append(notifications, waitingNotification(task))
 	}
 	now := app.Now()
 	for _, section := range board.Sections {

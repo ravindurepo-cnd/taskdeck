@@ -27,6 +27,48 @@ const DefaultInvestigatePrompt = "Read the ticket below. Explain what it needs, 
 // TicketPlaceholder marks where the ticket text goes in prompts/investigate.md.
 const TicketPlaceholder = "{{ticket}}"
 
+// DefaultSummaryPrompt is the starting text of prompts/summary.md: how a finished agent turn
+// becomes a task's status, next action and whose move it is.
+const DefaultSummaryPrompt = `You read the end of a chat between a user and a coding agent, for one task on the user's
+to-do list. Reply with one JSON object and nothing else:
+{"status": "", "next_action": "", "whose_move": "me", "waiting_on": "", "check_back_minutes": null}
+
+- status: where things stand, one short concrete sentence (name the PR, CI run, file), at most
+  100 characters, no filler.
+- next_action: what the user should do next, starting with a verb, at most 80 characters, or ""
+  when there is nothing for them to do.
+- whose_move: "me" when the agent is waiting for the user to do, decide or answer something;
+  "others" when the work is waiting on someone or something else (CI, a reviewer, a deploy);
+  "agent" when the agent says it is still working.
+- waiting_on: what it waits on when whose_move is "others" (for example "CircleCI"), else "".
+- check_back_minutes: when whose_move is "others" and the chat says how long it will take, the
+  minutes until the user should look again; otherwise null.
+`
+
+// DefaultUpdatePrompt is the starting text of prompts/update.md: how a typed update is read.
+const DefaultUpdatePrompt = `The user typed a quick update about one task on their to-do list. Work out what it means
+and reply with one JSON object and nothing else:
+{"status": "", "next_action": "", "whose_move": "", "waiting_on": "", "check_back_minutes": null, "ambiguous": false}
+
+- status: what happened, as one short sentence (keep the user's meaning), at most 100 characters.
+- next_action: what the user will do next, starting with a verb, or "" when the update does not say.
+- whose_move: "me" when it is now the user's turn, "others" when they are waiting on someone or
+  something (CI, a person, a deploy), or "" when the update does not say.
+- waiting_on: what they are waiting on, when they say, else "".
+- check_back_minutes: when they say when to look again ("check in 15 min", "after lunch",
+  "tomorrow morning"), the minutes from now until then; otherwise null.
+- ambiguous: true when you cannot tell what they mean; then leave the other fields empty except
+  status.
+`
+
+// PreferencesPlaceholderPrefix starts the unedited preferences.md, which is not sent.
+const PreferencesPlaceholderPrefix = "<!-- Write your preferences"
+
+// DefaultPreferences is the starting text of preferences.md, read by both AI steps.
+const DefaultPreferences = PreferencesPlaceholderPrefix + ` here, in plain words, and remove this line.
+For example: "CircleCI usually takes 20 minutes." or "PR reviews from Sam take a day." -->
+`
+
 // Config mirrors config.json; keys missing from the file keep their defaults.
 type Config struct {
 	StaleAfterDefault string `json:"stale_after_default"`
@@ -38,6 +80,14 @@ type Config struct {
 	DefaultRepo       string `json:"default_repo"`
 	Mouse             *bool  `json:"mouse"`
 	Notifications     *bool  `json:"notifications"`
+	AutoSummary       *bool  `json:"auto_summary"`
+	SummaryModel      string `json:"summary_model"`
+}
+
+// AutoSummaryEnabled reports whether finished agent turns and typed updates are read by the
+// summary model.
+func (config Config) AutoSummaryEnabled() bool {
+	return config.AutoSummary == nil || *config.AutoSummary
 }
 
 // MouseEnabled reports whether the workspace takes mouse clicks (the clickable status bar).
@@ -54,7 +104,10 @@ func (config Config) NotificationsEnabled() bool {
 func Defaults() Config {
 	enabled := true
 	notify := true
+	summarize := true
 	return Config{
+		AutoSummary:       &summarize,
+		SummaryModel:      "haiku",
 		StaleAfterDefault: "24h",
 		ResumeMaxMessages: 200,
 		ResumeMaxAge:      "72h",
@@ -126,6 +179,12 @@ func (config Config) fillZeroValuesWithDefaults() Config {
 	if config.Notifications == nil {
 		config.Notifications = defaults.Notifications
 	}
+	if config.AutoSummary == nil {
+		config.AutoSummary = defaults.AutoSummary
+	}
+	if config.SummaryModel == "" {
+		config.SummaryModel = defaults.SummaryModel
+	}
 	return config
 }
 
@@ -170,6 +229,9 @@ func Init(home string) error {
 		"config.json":            string(defaultConfig) + "\n",
 		"prompts/brief.md":       DefaultBriefPrompt,
 		"prompts/investigate.md": DefaultInvestigatePrompt,
+		"prompts/summary.md":     DefaultSummaryPrompt,
+		"prompts/update.md":      DefaultUpdatePrompt,
+		"prompts/preferences.md": DefaultPreferences,
 	}
 	for name, content := range files {
 		if err := writeIfMissing(filepath.Join(home, name), content); err != nil {

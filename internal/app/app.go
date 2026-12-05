@@ -40,6 +40,7 @@ type App struct {
 	summaries          *summaryCache
 	chatIndex          *claude.ChatIndex
 	chatIndexOnce      sync.Once
+	summaryJobs        summaryWork
 }
 
 // Open prepares the taskdeck root and loads config.json. A config.json that cannot be read

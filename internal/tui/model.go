@@ -43,6 +43,7 @@ type Model struct {
 	filter         string
 	lastClickID    string
 	lastClickAt    time.Time
+	hoverID        string
 	exitMessage    string
 }
 
@@ -642,6 +643,10 @@ func (model Model) toggleNeedsMe(id string) tea.Cmd {
 // handleMouse maps a click to the zone under it: dialog parts while a dialog is open, else
 // header buttons, card buttons and rows. The wheel moves the selection.
 func (model Model) handleMouse(mouse tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if mouse.Action == tea.MouseActionMotion {
+		model.hoverID = model.rowUnder(mouse)
+		return model, nil
+	}
 	if mouse.Action != tea.MouseActionPress {
 		return model, nil
 	}
@@ -686,6 +691,20 @@ var (
 		"done": "d", "needs": "n", "link": "l",
 	}
 )
+
+// rowUnder is the id of the task row under the pointer, or "" (nothing is hovered while a
+// dialog is open).
+func (model Model) rowUnder(mouse tea.MouseMsg) string {
+	if model.form != nil {
+		return ""
+	}
+	for _, ranked := range model.rows {
+		if model.zones.Get("row:" + ranked.Task.ID).InBounds(mouse) {
+			return ranked.Task.ID
+		}
+	}
+	return ""
+}
 
 func (model Model) clickAction(action string) (tea.Model, tea.Cmd) {
 	if action == "new" || action == "import" || action == "search" {
@@ -801,6 +820,17 @@ func (model Model) selected() (store.Task, bool) {
 		return store.Task{}, false
 	}
 	return model.rows[model.cursor].Task, true
+}
+
+// cardRanked is the task the card shows: the hovered row while the pointer is over one,
+// else the selection.
+func (model Model) cardRanked() (store.RankedTask, bool) {
+	for _, ranked := range model.rows {
+		if model.hoverID != "" && ranked.Task.ID == model.hoverID {
+			return ranked, true
+		}
+	}
+	return model.selectedRanked()
 }
 
 func (model Model) selectedRanked() (store.RankedTask, bool) {

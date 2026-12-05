@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -123,6 +124,15 @@ func (app *App) EditTask(id string, request EditRequest) (*store.Task, error) {
 	}
 	app.logEvent(task.ID, "edit", changed)
 	return task, nil
+}
+
+// BriefText is the task's brief.md, or "" when it has none.
+func (app *App) BriefText(id string) string {
+	data, err := os.ReadFile(app.Store.BriefPath(id))
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }
 
 // Activity is one line of a task card's Recent list.

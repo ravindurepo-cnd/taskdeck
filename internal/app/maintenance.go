@@ -5,6 +5,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"taskdeck/internal/claude"
 	"taskdeck/internal/store"
@@ -38,12 +39,17 @@ func DescribeDone(task store.Task) string {
 	return text
 }
 
-// SyncResult says what a sync changed; NowWaiting are tasks whose agent has just finished
-// its turn and now waits on the user.
+// SyncResult says what a sync changed. FinishedTurns are tasks whose agent finished a turn
+// since the last sync; NowWaiting are those of them that just became the user's move.
 type SyncResult struct {
-	Changed    int
-	NowWaiting []store.Task
+	Changed       int
+	NowWaiting    []store.Task
+	FinishedTurns []store.Task
 }
+
+// agentWorkingWindow is how recently a chat must have been written, mid-turn, for its agent
+// to count as working rather than idle.
+const agentWorkingWindow = 10 * time.Minute
 
 // Sync refreshes tasks from their linked sessions. For each open task whose newest
 // transcript has activity after last_touched, the status line becomes the last agent
@@ -57,10 +63,15 @@ func (app *App) Sync() (SyncResult, error) {
 	var result SyncResult
 	for index := range tasks {
 		wasWaiting := tasks[index].NeedsMe
-		if !app.syncTask(&tasks[index]) {
+		outcome := app.syncTask(&tasks[index])
+		if !outcome.changed {
 			continue
 		}
 		result.Changed++
+		if !outcome.finishedTurn {
+			continue
+		}
+		result.FinishedTurns = append(result.FinishedTurns, tasks[index])
 		if tasks[index].NeedsMe && !wasWaiting {
 			result.NowWaiting = append(result.NowWaiting, tasks[index])
 		}
@@ -68,23 +79,47 @@ func (app *App) Sync() (SyncResult, error) {
 	return result, nil
 }
 
-func (app *App) syncTask(task *store.Task) bool {
+type syncOutcome struct {
+	changed      bool
+	finishedTurn bool
+}
+
+// syncTask records whether the task's agent is working or idle, and, when its chat has
+// activity newer than last_touched, takes the agent's last message as a first status (the
+// summary model refines it) and makes it the user's move when the turn has ended.
+func (app *App) syncTask(task *store.Task) syncOutcome {
 	app.LinkNewSessions(*task)
 	session, ok := app.currentSession(*task)
-	if !ok || !session.hasTranscript || !session.summary.LastActivity.After(task.LastTouched) {
-		return false
+	if !ok || !session.hasTranscript {
+		return syncOutcome{}
 	}
-	if status := StatusLineFrom(session.summary.LastAgentText); status != "" {
-		task.StatusLine = status
+	summary := session.summary
+	state := agentStateOf(summary, app.Now())
+	outcome := syncOutcome{changed: state != task.AgentState}
+	task.AgentState = state
+	if summary.LastActivity.After(task.LastTouched) {
+		if status := StatusLineFrom(summary.LastAgentText); status != "" {
+			task.StatusLine = status
+		}
+		task.NeedsMe = summary.WaitingOnUser
+		task.LastTouched = summary.LastActivity.In(app.Now().Location())
+		outcome = syncOutcome{changed: true, finishedTurn: summary.WaitingOnUser}
+		app.logEvent(task.ID, "sync", map[string]any{"status": task.StatusLine, "needs_me": task.NeedsMe,
+			"agent": state, "session_id": session.link.SessionID})
 	}
-	task.NeedsMe = session.summary.WaitingOnUser
-	task.LastTouched = session.summary.LastActivity.In(app.Now().Location())
-	if app.Store.Save(task) != nil {
-		return false
+	if !outcome.changed || app.Store.Save(task) != nil {
+		return syncOutcome{}
 	}
-	app.logEvent(task.ID, "sync", map[string]any{"status": task.StatusLine, "needs_me": task.NeedsMe,
-		"session_id": session.link.SessionID})
-	return true
+	return outcome
+}
+
+// agentStateOf is "working" while a turn is under way and the chat was written recently,
+// and "idle" when the turn ended or the chat went quiet.
+func agentStateOf(summary claude.Summary, now time.Time) string {
+	if summary.WaitingOnUser || now.Sub(summary.LastActivity) > agentWorkingWindow {
+		return store.AgentIdle
+	}
+	return store.AgentWorking
 }
 
 // ToggleNeedsMe flips the needs-me flag, for when the user says a task is blocked on them.

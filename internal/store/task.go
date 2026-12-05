@@ -52,7 +52,15 @@ type Task struct {
 	Done        bool       `json:"done"`
 	Worktree    *string    `json:"worktree"`
 	Repo        *string    `json:"repo"`
+	WaitingOn   string     `json:"waiting_on,omitempty"`
+	AgentState  string     `json:"agent_state,omitempty"`
 }
+
+// Agent states sync records from a task's chat.
+const (
+	AgentWorking = "working"
+	AgentIdle    = "idle"
+)
 
 // IsKnownKind reports whether kind is one of Kinds.
 func IsKnownKind(kind string) bool {

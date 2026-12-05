@@ -38,6 +38,7 @@ const usage = `usage:
   taskdeck sync                  refresh status lines from linked sessions
   taskdeck doctor                check tmux, claude, git; report broken tasks
   taskdeck brief <id>            rewrite the task's brief.md now (park does this when due)
+  taskdeck summarize <id>        re-read the task's chat now: status, next action, whose move
 
 Task ids can be shortened to any unique prefix.
 `
@@ -74,6 +75,8 @@ func run(arguments []string) int {
 		return runEdit(application, rest)
 	case "brief":
 		return runBrief(application, rest)
+	case "summarize":
+		return runSummarize(application, rest)
 	case "done":
 		return runDone(application, rest)
 	case "adopt":
@@ -102,7 +105,7 @@ func failUsage(message string) int {
 }
 
 func runHomeScreen(application *app.App) int {
-	finalModel, err := tea.NewProgram(tui.New(application), tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
+	finalModel, err := tea.NewProgram(tui.New(application), tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
 	if err != nil {
 		return fail(err)
 	}
@@ -412,6 +415,26 @@ func runDoctor(application *app.App) int {
 	fmt.Print(report.Format())
 	if report.HasProblems() {
 		return 1
+	}
+	return 0
+}
+
+func runSummarize(application *app.App, arguments []string) int {
+	id, code := singleTaskID(application, "summarize", arguments)
+	if code != 0 {
+		return code
+	}
+	task, reading, err := application.Summarize(context.Background(), id)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Printf("status:     %s\nnext:       %s\nwhose move: %s\n", task.StatusLine,
+		valueOr(task.NextAction, "-"), reading.WhoseMove)
+	if task.WaitingOn != "" {
+		fmt.Printf("waiting on: %s\n", task.WaitingOn)
+	}
+	if task.WakeAt != nil {
+		fmt.Printf("check back: %s\n", task.WakeAt.Local().Format("01/02/06 15:04"))
 	}
 	return 0
 }

@@ -156,7 +156,7 @@ func TestViewShowsHeaderGroupsCardAndBroken(t *testing.T) {
 	view := plainView(openModel(application))
 	for _, expected := range []string{
 		"◆ taskdeck", "0 need you", "+ New task", "⌕ Search", "IN PROGRESS · 1", "▌ REVIEW  PR 42 comments",
-		"Waiting on others", "✎ Update", "⚑ Needs me", "⏸ Park", "✓ Done", "BROKEN · 1",
+		"In progress · updated", "✎ Update", "⚑ Needs me", "⏸ Park", "✓ Done", "BROKEN · 1",
 		"! 20261101-101010.000: task.json unreadable", "⏎ open",
 	} {
 		if !strings.Contains(view, expected) {
@@ -176,7 +176,7 @@ func TestNarrowTerminalStacksCardUnderList(t *testing.T) {
 		if strings.Contains(line, "▌ REVIEW") {
 			rowLine = index
 		}
-		if strings.Contains(line, "Waiting on others") {
+		if strings.Contains(line, "In progress · updated") {
 			cardLine = index
 		}
 	}

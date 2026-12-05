@@ -145,6 +145,15 @@ func FormatAge(duration time.Duration) string {
 	}
 }
 
+// FormatCheckBack renders a check-back time as "09:42" when it is today, else as FormatWhen.
+func FormatCheckBack(moment, now time.Time) string {
+	moment = moment.In(now.Location())
+	if moment.Year() == now.Year() && moment.YearDay() == now.YearDay() {
+		return moment.Format("15:04")
+	}
+	return FormatWhen(moment, now)
+}
+
 // FormatWhen renders a moment as "Thu 09:00" when it is within six days of now, and as
 // "12/10/26 09:00" otherwise.
 func FormatWhen(moment, now time.Time) string {

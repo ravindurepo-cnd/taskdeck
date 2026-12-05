@@ -65,12 +65,11 @@ func (app *App) LinkChatToTask(taskID, sessionID string) (*store.Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !app.syncTask(task) {
-		if session, ok := app.currentSession(*task); ok && session.hasTranscript &&
-			(task.StatusLine == "" || task.StatusLine == adoptedWithoutSession) {
-			task.StatusLine = StatusLineFrom(session.summary.LastAgentText)
-			_ = app.Store.Save(task)
-		}
+	app.syncTask(task)
+	if session, ok := app.currentSession(*task); ok && session.hasTranscript &&
+		(task.StatusLine == "" || task.StatusLine == adoptedWithoutSession) {
+		task.StatusLine = StatusLineFrom(session.summary.LastAgentText)
+		_ = app.Store.Save(task)
 	}
 	return task, nil
 }

@@ -32,26 +32,42 @@ func (model Model) View() string {
 // and Search buttons on the right.
 func (model Model) renderHeader(width int) string {
 	brand := lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("◆ taskdeck")
-	middle := model.renderCounts()
-	if model.searching || model.filter != "" {
-		middle = renderInputBox("⌕ "+model.search.render(30, model.searching), 38, model.searching)
-	}
-	left := lipgloss.JoinHorizontal(lipgloss.Center, " ", brand, "    ", middle)
 	buttons := lipgloss.JoinHorizontal(lipgloss.Top,
 		model.zones.Mark("btn:new", renderButton("+ New task", buttonPrimary)), " ",
 		model.zones.Mark("btn:import", renderButton("⇣ Import", buttonSecondary)), " ",
 		model.zones.Mark("btn:search", renderButton("⌕ Search", buttonSecondary)), " ")
+	room := width - lipgloss.Width(brand) - lipgloss.Width(buttons) - 6
+	middle := model.renderCounts(false)
+	if lipgloss.Width(middle) > room {
+		middle = model.renderCounts(true)
+	}
+	if lipgloss.Width(middle) > room {
+		middle = ""
+	}
+	if model.searching || model.filter != "" {
+		middle = renderInputBox("⌕ "+model.search.render(max(10, min(30, room-8)), model.searching),
+			max(16, min(38, room)), model.searching)
+	}
+	left := lipgloss.JoinHorizontal(lipgloss.Center, " ", brand, "    ", middle)
 	gap := max(1, width-lipgloss.Width(left)-lipgloss.Width(buttons))
 	return lipgloss.JoinHorizontal(lipgloss.Center, left, strings.Repeat(" ", gap), buttons)
 }
 
-func (model Model) renderCounts() string {
+// renderCounts is the three group counts, as words or, when compact, as bare numbers.
+func (model Model) renderCounts(compact bool) string {
 	counts := map[store.Group]int{}
 	for _, section := range model.board.Sections {
 		counts[section.Group] = len(section.Tasks)
 	}
 	dot := func(color lipgloss.AdaptiveColor, text string) string {
 		return lipgloss.NewStyle().Foreground(color).Render("●") + " " + styleMuted.Render(text)
+	}
+	if compact {
+		return strings.Join([]string{
+			dot(colorYourMove, fmt.Sprint(counts[store.GroupNeedsYou])),
+			dot(colorRunning, fmt.Sprint(counts[store.GroupInProgress])),
+			dot(colorParked, fmt.Sprint(counts[store.GroupParked])),
+		}, "  ")
 	}
 	return strings.Join([]string{
 		dot(colorYourMove, fmt.Sprintf("%d need you", counts[store.GroupNeedsYou])),
@@ -106,7 +122,9 @@ func (model Model) renderList(width, height int) string {
 		}
 		lines = append(lines, "", "  "+styleMuted.Render(message))
 	}
-	lines = append(lines, model.renderBrokenLines()...)
+	for _, line := range model.renderBrokenLines() {
+		lines = append(lines, truncateText(line, width))
+	}
 	return lipgloss.NewStyle().Width(width).Height(height).
 		Render(strings.Join(scrollWindow(lines, selectedLine, height), "\n"))
 }
@@ -180,7 +198,7 @@ func (model Model) renderBrokenLines() []string {
 // renderCard is the selected task: why it is where it is, its details, recent activity and
 // boxed buttons for everything that can be done to it.
 func (model Model) renderCard(width, height int) string {
-	ranked, ok := model.selectedRanked()
+	ranked, ok := model.cardRanked()
 	if !ok || height < 6 {
 		return ""
 	}
@@ -221,12 +239,40 @@ func (model Model) cardSections(ranked store.RankedTask, innerWidth int) []strin
 		details = append(details, lipgloss.NewStyle().Foreground(colorAttention).Render("⚠ "+note))
 	}
 	sections := []string{headline + "\n" + why, strings.Join(details, "\n")}
-	if recent := model.renderRecent(innerWidth); recent != "" {
+	if summary := model.renderSummary(task, innerWidth); summary != "" {
+		sections = append(sections, summary)
+	}
+	if recent := model.renderRecent(innerWidth); recent != "" && task.ID == model.selectedID {
 		sections = append(sections, recent)
 	}
 	main, more := model.cardButtons(task)
 	return append(sections, lipgloss.JoinVertical(lipgloss.Left,
 		flowButtons(main, innerWidth), flowButtons(more, innerWidth)))
+}
+
+// summaryLines is how much of the brief the card shows.
+const summaryLines = 6
+
+// renderSummary shows the start of the task's brief, its rolling summary, without markdown.
+func (model Model) renderSummary(task store.Task, innerWidth int) string {
+	brief := model.application.BriefText(task.ID)
+	var lines []string
+	for _, line := range strings.Split(brief, "\n") {
+		cleaned := strings.TrimSpace(strings.NewReplacer("**", "", "__", "", "`", "").Replace(line))
+		if cleaned == "" || strings.HasPrefix(cleaned, "Goal: "+task.Title) {
+			continue
+		}
+		wrapped := styleText.Width(innerWidth).Render(cleaned)
+		lines = append(lines, strings.Split(wrapped, "\n")...)
+		if len(lines) >= summaryLines {
+			lines = append(lines[:summaryLines-1], styleMuted.Render(truncateText(ansi.Strip(lines[summaryLines-1]), innerWidth-1)+"…"))
+			break
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return styleLabel.Render("Summary") + "\n" + strings.Join(lines, "\n")
 }
 
 func (model Model) renderRecent(innerWidth int) string {
@@ -280,23 +326,36 @@ func cardField(label, value string, innerWidth int) string {
 func whyText(ranked store.RankedTask) string {
 	reason := ranked.Reason
 	isCode := ranked.Task.Kind == store.KindCode && ranked.Task.Worktree != nil
+	waitingOn := "others"
+	if ranked.Task.WaitingOn != "" {
+		waitingOn = ranked.Task.WaitingOn
+	}
 	switch ranked.Group {
 	case store.GroupNeedsYou:
 		switch {
-		case strings.HasPrefix(reason, "waiting on you") && isCode:
+		case strings.HasPrefix(reason, "waiting on you") && isCode && ranked.Task.AgentState == store.AgentIdle:
 			return "Your move · the agent is waiting for you"
 		case strings.HasPrefix(reason, "waiting on you"):
 			return "Your move"
+		case reason == "time to check back":
+			return "Time to check back on " + waitingOn
 		case strings.HasPrefix(reason, "untouched"):
 			return "Needs a look · " + strings.Replace(reason, "untouched", "untouched for", 1)
 		default:
 			return "Back on your list · " + reason
 		}
 	case store.GroupInProgress:
-		if isCode {
-			return "Agent working · " + strings.TrimPrefix(reason, "agent working, ")
+		switch {
+		case strings.HasPrefix(reason, "back "):
+			return "Waiting on " + waitingOn + " · check back " + strings.TrimPrefix(reason, "back ")
+		case reason == "agent working":
+			return "Agent working on it now"
+		case strings.HasPrefix(reason, "waiting on "):
+			return "Waiting on " + waitingOn
+		case isCode:
+			return "Agent idle · " + reason
 		}
-		return "Waiting on others · " + reason
+		return "In progress · " + reason
 	default:
 		if strings.HasPrefix(reason, "wakes ") {
 			return "Parked · back " + strings.TrimPrefix(reason, "wakes ")

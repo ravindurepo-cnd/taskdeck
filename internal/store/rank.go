@@ -82,16 +82,27 @@ func Classify(task Task, now time.Time, defaultStaleAfter time.Duration) (Group,
 	if task.NeedsMe {
 		return GroupNeedsYou, "waiting on you"
 	}
+	if wakePassed {
+		return GroupNeedsYou, "time to check back"
+	}
 	if age > staleLimit(task, defaultStaleAfter) {
 		return GroupNeedsYou, "untouched " + timeutil.FormatAge(age)
 	}
-	if wakePassed {
-		return GroupNeedsYou, "woke " + timeutil.FormatWhen(*task.WakeAt, now)
+	return GroupInProgress, inProgressReason(task, now, age)
+}
+
+// inProgressReason says what an in-progress task is doing, and only claims the agent is
+// working while its chat is actually mid-turn.
+func inProgressReason(task Task, now time.Time, age time.Duration) string {
+	switch {
+	case task.WakeAt != nil:
+		return "back " + timeutil.FormatCheckBack(*task.WakeAt, now)
+	case task.AgentState == AgentWorking:
+		return "agent working"
+	case task.WaitingOn != "":
+		return "waiting on " + task.WaitingOn
 	}
-	if task.Kind == KindCode && task.Worktree != nil {
-		return GroupInProgress, "agent working, updated " + timeutil.FormatAge(age) + " ago"
-	}
-	return GroupInProgress, "updated " + timeutil.FormatAge(age) + " ago"
+	return "updated " + timeutil.FormatAge(age) + " ago"
 }
 
 func staleLimit(task Task, defaultStaleAfter time.Duration) time.Duration {

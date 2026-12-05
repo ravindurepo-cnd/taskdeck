@@ -99,7 +99,7 @@ func TestRankWakeTimes(t *testing.T) {
 		"sleeping":   "wakes Thu 09:00",
 		"woken":      "woke Sat 00:28",
 		"indefinite": "parked",
-		"reminder":   "woke Sat 00:28",
+		"reminder":   "time to check back",
 	}
 	for id, reason := range expected {
 		if reasons[id] != reason {
@@ -249,5 +249,30 @@ func TestEventsRoundTrip(t *testing.T) {
 	if err != nil || len(events) != 1 || events[0].Name != "park" ||
 		events[0].Details["status"] != "parked" {
 		t.Errorf("events = %+v, %v", events, err)
+	}
+}
+
+func TestInProgressReasonsAreHonest(t *testing.T) {
+	worktree := "/work/repo"
+	checkBack := now.Add(13 * time.Minute)
+	base := Task{ID: "x", Kind: KindCode, Worktree: &worktree, LastTouched: now.Add(-4 * time.Minute)}
+	working, idle, waiting, timed := base, base, base, base
+	working.AgentState = AgentWorking
+	idle.AgentState = AgentIdle
+	waiting.AgentState, waiting.WaitingOn = AgentIdle, "CircleCI"
+	timed.AgentState, timed.WaitingOn, timed.WakeAt = AgentIdle, "CircleCI", &checkBack
+	cases := map[string]Task{
+		"agent working":       working,
+		"updated 4m ago":      idle,
+		"waiting on CircleCI": waiting,
+		"back 00:42":          timed,
+	}
+	for expected, task := range cases {
+		if group, reason := Classify(task, now, day); group != GroupInProgress || reason != expected {
+			t.Errorf("%s: group %s, reason %q", expected, group.Title(), reason)
+		}
+	}
+	if group, reason := Classify(timed, checkBack, day); group != GroupNeedsYou || reason != "time to check back" {
+		t.Errorf("at check-back time: %s, %q", group.Title(), reason)
 	}
 }

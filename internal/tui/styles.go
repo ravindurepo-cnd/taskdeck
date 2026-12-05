@@ -20,6 +20,7 @@ var (
 	colorYourMove  = lipgloss.AdaptiveColor{Light: "#8c4351", Dark: "#f7768e"}
 	colorAttention = lipgloss.AdaptiveColor{Light: "#8f5e15", Dark: "#e0af68"}
 	colorRunning   = lipgloss.AdaptiveColor{Light: "#485e30", Dark: "#9ece6a"}
+	colorWaiting   = lipgloss.AdaptiveColor{Light: "#0f4b6e", Dark: "#2ac3de"}
 	colorParked    = lipgloss.AdaptiveColor{Light: "#5a607a", Dark: "#9aa5ce"}
 	colorSelected  = lipgloss.AdaptiveColor{Light: "#e1e2e7", Dark: "#292e42"}
 	colorChipIdle  = lipgloss.AdaptiveColor{Light: "#e9e9ed", Dark: "#2f334d"}
@@ -112,7 +113,10 @@ func reasonColor(ranked store.RankedTask) lipgloss.AdaptiveColor {
 		}
 		return colorAttention
 	case store.GroupInProgress:
-		return colorRunning
+		if ranked.Reason == "agent working" {
+			return colorRunning
+		}
+		return colorWaiting
 	default:
 		return colorParked
 	}
