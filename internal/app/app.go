@@ -101,10 +101,11 @@ func Open() (*App, error) {
 
 // Board is everything the home screen shows.
 type Board struct {
-	Sections []store.Section
-	Broken   []store.Broken
-	Problems []string
-	Notes    map[string]string
+	Sections      []store.Section
+	Broken        []store.Broken
+	Problems      []string
+	Notes         map[string]string
+	AssistantOpen bool
 }
 
 // LoadBoard reads and ranks every open task and runs the startup checks: missing tools and

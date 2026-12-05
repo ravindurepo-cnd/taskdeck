@@ -18,9 +18,10 @@ import (
 
 // Window options taskdeck sets on its windows; the status bar reads them too.
 const (
-	TaskOption = "@taskdeck_id"
-	KindOption = "@taskdeck_kind"
-	HomeOption = "@taskdeck_home"
+	TaskOption      = "@taskdeck_id"
+	KindOption      = "@taskdeck_kind"
+	HomeOption      = "@taskdeck_home"
+	AssistantOption = "@taskdeck_assistant"
 )
 
 // windowNameLimit keeps long task titles from crowding the status bar.
@@ -229,6 +230,49 @@ func (client Client) Select(ctx context.Context, windowID string) error {
 		_, _ = client.run(ctx, "switch-client", "-t", client.sessionTarget())
 	}
 	return nil
+}
+
+// FindAssistantPane returns the id (%N) of the assistant pane in the home window, if open.
+func (client Client) FindAssistantPane(ctx context.Context, homeWindowID string) (string, bool, error) {
+	output, err := client.run(ctx, "list-panes", "-t", homeWindowID, "-F", "#{pane_id}\t#{"+AssistantOption+"}")
+	if err != nil {
+		return "", false, err
+	}
+	for _, line := range strings.Split(output, "\n") {
+		paneID, tag, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		if tag == "1" {
+			return paneID, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// OpenAssistantPane splits the home window and runs command in a new pane on the right,
+// which takes the keyboard.
+func (client Client) OpenAssistantPane(ctx context.Context, homeWindowID, dir string, command []string) (string, error) {
+	output, err := client.run(ctx, append([]string{"split-window", "-h", "-l", "45%", "-P", "-F", "#{pane_id}",
+		"-t", homeWindowID, "-c", dir}, command...)...)
+	if err != nil {
+		return "", err
+	}
+	paneID := strings.TrimSpace(output)
+	if !strings.HasPrefix(paneID, "%") {
+		return "", errors.New("tmux did not report the new pane's id")
+	}
+	_, err = client.run(ctx, "set-option", "-p", "-t", paneID, AssistantOption, "1")
+	return paneID, err
+}
+
+// KillPane closes a pane and whatever runs in it.
+func (client Client) KillPane(ctx context.Context, paneID string) error {
+	_, err := client.run(ctx, "kill-pane", "-t", paneID)
+	return err
+}
+
+// RespawnPane replaces what runs in a pane with command, in dir.
+func (client Client) RespawnPane(ctx context.Context, paneID, dir string, command []string) error {
+	_, err := client.run(ctx, append([]string{"respawn-pane", "-k", "-t", paneID, "-c", dir}, command...)...)
+	return err
 }
 
 // RespawnWindow replaces what runs in a window (a shell left behind by an ended chat) with

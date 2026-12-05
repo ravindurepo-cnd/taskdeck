@@ -84,6 +84,7 @@ func renderConfig(input configInput) string {
 		`set -g status-right "` + statusRight() + `"`,
 		"",
 		`bind-key h run-shell -b "` + quotedExecutable + ` bar home"`,
+		`bind-key a run-shell -b "` + quotedExecutable + ` bar ask"`,
 		"bind-key P " + barCommand("park"),
 		"bind-key D " + doneCommand,
 	}

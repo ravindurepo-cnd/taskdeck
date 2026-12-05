@@ -69,6 +69,8 @@ func (app *App) RefreshHome(ctx context.Context) (Board, error) {
 	}
 	if app.Tmux.Inside() {
 		_ = app.Tmux.SetGlobalOption(ctx, workspace.NeedsYouOption, NeedsYouText(board))
+		app.clearIdleAssistant(ctx)
+		board.AssistantOpen = app.AssistantOpen(ctx)
 	}
 	return board, nil
 }

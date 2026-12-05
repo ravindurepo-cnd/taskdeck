@@ -255,7 +255,7 @@ func runBar(application *app.App, arguments []string) int {
 	if len(arguments) > 1 {
 		taskID = arguments[1]
 	}
-	if action != "home" && taskID == "" {
+	if action != "home" && action != "ask" && taskID == "" {
 		report("Open a task first: " + action + " works on the task you are in")
 		return 1
 	}
@@ -264,6 +264,10 @@ func runBar(application *app.App, arguments []string) int {
 	switch action {
 	case "home":
 		err = application.Workspace.GoHome(ctx)
+	case "ask":
+		if err = application.Workspace.GoHome(ctx); err == nil {
+			_, err = application.ToggleAssistant(ctx)
+		}
 	case "park":
 		message, err = parkFromBar(ctx, application, taskID)
 	case "done":

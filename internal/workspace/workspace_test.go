@@ -145,6 +145,7 @@ func TestConfigHasClickableBarAndKeys(t *testing.T) {
 		"#[range=user|done]",
 		"#{@taskdeck_needs}",
 		`bind-key h run-shell -b "'/opt/task deck/taskdeck' bar home"`,
+		`bind-key a run-shell -b "'/opt/task deck/taskdeck' bar ask"`,
 		`bind-key P run-shell -b "'/opt/task deck/taskdeck' bar park '#{@taskdeck_id}'"`,
 		"bind-key -n MouseDown1Status {",
 		`#{==:#{mouse_status_range},done}`,

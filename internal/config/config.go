@@ -267,8 +267,10 @@ func ReadPrompt(home, name, fallback string) string {
 
 // State is what taskdeck remembers between runs that is not a setting.
 type State struct {
-	LastRepo string               `json:"last_repo"`
-	Notified map[string]time.Time `json:"notified,omitempty"`
+	LastRepo         string               `json:"last_repo"`
+	Notified         map[string]time.Time `json:"notified,omitempty"`
+	AssistantSession string               `json:"assistant_session,omitempty"`
+	AssistantStarted time.Time            `json:"assistant_started,omitempty"`
 }
 
 // LoadState reads state.json; a missing or unreadable file is an empty state.

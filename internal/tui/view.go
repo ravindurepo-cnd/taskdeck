@@ -32,10 +32,7 @@ func (model Model) View() string {
 // and Search buttons on the right.
 func (model Model) renderHeader(width int) string {
 	brand := lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render("◆ taskdeck")
-	buttons := lipgloss.JoinHorizontal(lipgloss.Top,
-		model.zones.Mark("btn:new", renderButton("+ New task", buttonPrimary)), " ",
-		model.zones.Mark("btn:import", renderButton("⇣ Import", buttonSecondary)), " ",
-		model.zones.Mark("btn:search", renderButton("⌕ Search", buttonSecondary)), " ")
+	buttons := model.renderHeaderButtons(width >= wideLayoutWidth+10)
 	room := width - lipgloss.Width(brand) - lipgloss.Width(buttons) - 6
 	middle := model.renderCounts(false)
 	if lipgloss.Width(middle) > room {
@@ -51,6 +48,31 @@ func (model Model) renderHeader(width int) string {
 	left := lipgloss.JoinHorizontal(lipgloss.Center, " ", brand, "    ", middle)
 	gap := max(1, width-lipgloss.Width(left)-lipgloss.Width(buttons))
 	return lipgloss.JoinHorizontal(lipgloss.Center, left, strings.Repeat(" ", gap), buttons)
+}
+
+// renderHeaderButtons are New task, Import, Search and the assistant's Ask (plus Clear while
+// it is open), with short labels when the screen is narrow, as it is beside the assistant.
+func (model Model) renderHeaderButtons(wide bool) string {
+	label := func(full, short string) string {
+		if wide {
+			return full
+		}
+		return short
+	}
+	askLabel, askVariant := label("✦ Ask", "✦ Ask"), buttonSecondary
+	if model.assistantOpen {
+		askLabel, askVariant = label("✦ Close", "✦ ×"), buttonPrimary
+	}
+	parts := []string{
+		model.zones.Mark("btn:new", renderButton(label("+ New task", "+ New"), buttonPrimary)), " ",
+		model.zones.Mark("btn:import", renderButton(label("⇣ Import", "⇣"), buttonSecondary)), " ",
+		model.zones.Mark("btn:search", renderButton(label("⌕ Search", "⌕"), buttonSecondary)), " ",
+		model.zones.Mark("btn:ask", renderButton(askLabel, askVariant)), " ",
+	}
+	if model.assistantOpen {
+		parts = append(parts, model.zones.Mark("btn:clear", renderButton(label("⟲ Clear", "⟲"), buttonSecondary)), " ")
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, parts...)
 }
 
 // renderCounts is the three group counts, as words or, when compact, as bare numbers.
@@ -84,9 +106,24 @@ func (model Model) renderBody(width, height int) string {
 		return lipgloss.JoinHorizontal(lipgloss.Top,
 			model.renderList(listWidth, height), " ", model.renderCard(cardWidth, height))
 	}
-	listHeight := max(5, height*55/100)
+	listHeight := max(5, min(model.listLineCount()+1, height*55/100))
 	return lipgloss.JoinVertical(lipgloss.Left,
 		model.renderList(width, listHeight), model.renderCard(width, height-listHeight))
+}
+
+// listLineCount is how many lines the list needs: section headings, the gaps between them,
+// rows, and the BROKEN section.
+func (model Model) listLineCount() int {
+	count := 0
+	for _, section := range model.visibleSections() {
+		if len(section.Tasks) > 0 {
+			count += len(section.Tasks) + 2
+		}
+	}
+	if len(model.rows) == 0 {
+		count = 2
+	}
+	return count + len(model.renderBrokenLines())
 }
 
 // renderList is the grouped task list, scrolled so the selection stays in view.
@@ -205,7 +242,7 @@ func (model Model) renderCard(width, height int) string {
 	innerWidth := width - 6
 	sections := model.cardSections(ranked, innerWidth)
 	card := renderCardFrame(sections, width)
-	for lipgloss.Height(card) > height && len(sections) > 2 {
+	for lipgloss.Height(card) > height && len(sections) > 3 {
 		sections = append(sections[:len(sections)-2], sections[len(sections)-1])
 		card = renderCardFrame(sections, width)
 	}
@@ -374,7 +411,7 @@ func (model Model) renderFooter(width int) string {
 		return " " + truncateText(style.Render(icon+oneLine(model.message)), width-2)
 	}
 	hints := [][2]string{{"↑↓", "move"}, {"⏎", "open"}, {"u", "update"}, {"e", "details"}, {"p", "park"},
-		{"d", "done"}, {"n", "needs me"}, {"a", "new"}, {"i", "import"}, {"/", "search"}, {"q", "leave"}}
+		{"d", "done"}, {"n", "needs me"}, {"a", "new"}, {"i", "import"}, {"c", "ask"}, {"/", "search"}, {"q", "leave"}}
 	switch {
 	case model.form != nil && model.form.kind == formLinkChat:
 		hints = [][2]string{{"type", "to search"}, {"↑↓", "choose"}, {"⏎", "link"}, {"esc", "cancel"}}

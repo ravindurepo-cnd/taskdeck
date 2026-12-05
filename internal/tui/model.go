@@ -44,6 +44,7 @@ type Model struct {
 	lastClickID    string
 	lastClickAt    time.Time
 	hoverID        string
+	assistantOpen  bool
 	exitMessage    string
 }
 
@@ -85,13 +86,14 @@ type worktreesScannedMessage struct {
 	err        error
 }
 
-// operationFinishedMessage reports a finished flow; selectID moves the cursor to a task, and
-// quit closes the home screen and prints text.
+// operationFinishedMessage reports a finished flow; selectID moves the cursor to a task, quit
+// closes the home screen and prints text, and assistant reports the assistant pane's state.
 type operationFinishedMessage struct {
-	text     string
-	selectID string
-	quit     bool
-	err      error
+	text      string
+	selectID  string
+	quit      bool
+	assistant *bool
+	err       error
 }
 
 // runOperation runs a flow off the UI goroutine and reports its outcome on the message line.
@@ -143,6 +145,7 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return model, nil
 		}
 		model.board = message.board
+		model.assistantOpen = message.board.AssistantOpen
 		model.rebuildRows()
 		return model, nil
 	case refreshTickMessage:
@@ -178,6 +181,9 @@ func (model Model) finishOperation(message operationFinishedMessage) (tea.Model,
 	model.message, model.messageIsError = message.text, false
 	if message.selectID != "" {
 		model.selectedID = message.selectID
+	}
+	if message.assistant != nil {
+		model.assistantOpen = *message.assistant
 	}
 	if message.quit {
 		model.exitMessage = message.text
@@ -217,6 +223,10 @@ func (model Model) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		model.form = newTaskForm(model.application.RememberedRepo())
 	case "i":
 		return model.openImport()
+	case "c":
+		return model, model.toggleAssistant()
+	case "C":
+		return model, model.clearAssistant()
 	default:
 		return model.runTaskAction(key.String())
 	}
@@ -374,6 +384,34 @@ func (model Model) handleFormKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return model.submitForm()
 	}
 	return model, nil
+}
+
+// toggleAssistant opens or closes the assistant chat beside the list.
+func (model Model) toggleAssistant() tea.Cmd {
+	application := model.application
+	return runOperation(func() (operationFinishedMessage, error) {
+		open, err := application.ToggleAssistant(context.Background())
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		text := "assistant closed"
+		if open {
+			text = "assistant open on the right: ask it to change how summaries or updates are read"
+		}
+		return operationFinishedMessage{text: text, assistant: &open}, nil
+	})
+}
+
+// clearAssistant starts the assistant over with an empty chat.
+func (model Model) clearAssistant() tea.Cmd {
+	application := model.application
+	return runOperation(func() (operationFinishedMessage, error) {
+		if err := application.ClearAssistant(context.Background()); err != nil {
+			return operationFinishedMessage{}, err
+		}
+		open := true
+		return operationFinishedMessage{text: "assistant cleared: a fresh chat with no earlier context", assistant: &open}, nil
+	})
 }
 
 // openImport opens the import dialog and starts looking for worktrees in the suggested repo.
@@ -713,10 +751,10 @@ func (model Model) handleMouse(mouse tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 // headerActions and cardActions are the button zones; actionKeys is the key each stands for.
 var (
-	headerActions = []string{"new", "import", "search"}
+	headerActions = []string{"new", "import", "search", "ask", "clear"}
 	cardActions   = []string{"open", "update", "edit", "park", "done", "needs", "link"}
 	actionKeys    = map[string]string{
-		"new": "a", "import": "i", "search": "/", "open": "enter", "update": "u", "edit": "e", "park": "p",
+		"new": "a", "import": "i", "search": "/", "ask": "c", "clear": "C", "open": "enter", "update": "u", "edit": "e", "park": "p",
 		"done": "d", "needs": "n", "link": "l",
 	}
 )
@@ -736,7 +774,7 @@ func (model Model) rowUnder(mouse tea.MouseMsg) string {
 }
 
 func (model Model) clickAction(action string) (tea.Model, tea.Cmd) {
-	if action == "new" || action == "import" || action == "search" {
+	if action == "new" || action == "import" || action == "search" || action == "ask" || action == "clear" {
 		return model.handleListKey(keyFor(actionKeys[action]))
 	}
 	return model.runTaskAction(actionKeys[action])
