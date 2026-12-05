@@ -70,8 +70,8 @@ func (app *App) Adopt(ctx context.Context, request AdoptRequest) (AdoptResult, e
 		return AdoptResult{}, err
 	}
 	for _, session := range sessions {
-		_ = app.Store.LinkSession(task.ID, store.SessionLink{SessionID: session.file.SessionID,
-			Created: session.summary.FirstActivity, Worktree: path})
+		_ = app.Store.LinkSession(task.ID, store.SessionLink{SessionID: session.chat.SessionID,
+			Created: session.summary.FirstActivity, Worktree: session.chat.ResumeDir})
 	}
 	task.Parked = true
 	task.LastTouched = app.adoptedLastTouched(ctx, path, sessions)
@@ -139,19 +139,19 @@ func (app *App) taskForWorktree(path string) (*store.Task, bool) {
 }
 
 type adoptedSession struct {
-	file    claude.SessionFile
+	chat    claude.ChatInfo
 	summary claude.Summary
 }
 
 // sessionSummaries reads every session recorded in the worktree, newest first.
 func (app *App) sessionSummaries(path string) []adoptedSession {
 	var sessions []adoptedSession
-	for _, file := range claude.SessionsRecordingDir(app.ClaudeProjectsRoot, path, nil) {
-		summary, err := app.summaries.read(file.Path)
+	for _, chat := range app.refreshedChatIndex().ChatsRecording(path) {
+		summary, err := app.summaries.read(chat.Path)
 		if err != nil {
 			continue
 		}
-		sessions = append(sessions, adoptedSession{file: file, summary: summary})
+		sessions = append(sessions, adoptedSession{chat: chat, summary: summary})
 	}
 	return sessions
 }
@@ -260,7 +260,7 @@ func (app *App) ScanAdoptable(ctx context.Context, repo string) ([]AdoptCandidat
 			candidate.Missing = true
 		} else {
 			candidate.LastCommit = app.lastCommitTime(ctx, worktree.Path)
-			candidate.Sessions = len(claude.SessionsRecordingDir(app.ClaudeProjectsRoot, worktree.Path, nil))
+			candidate.Sessions = len(app.refreshedChatIndex().ChatsRecording(worktree.Path))
 		}
 		candidates = append(candidates, candidate)
 	}

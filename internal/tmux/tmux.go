@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"taskdeck/internal/runner"
@@ -235,6 +236,15 @@ func (client Client) Select(ctx context.Context, windowID string) error {
 func (client Client) RespawnWindow(ctx context.Context, windowID, dir string, command []string) error {
 	_, err := client.run(ctx, append([]string{"respawn-pane", "-k", "-t", windowID, "-c", dir}, command...)...)
 	return err
+}
+
+// PanePID is the process id of the program a window's pane started with.
+func (client Client) PanePID(ctx context.Context, windowID string) (int, error) {
+	output, err := client.run(ctx, "display-message", "-p", "-t", windowID, "#{pane_pid}")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(output))
 }
 
 // KillWindow closes a window and whatever runs in it.

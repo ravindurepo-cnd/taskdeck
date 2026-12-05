@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -37,6 +38,8 @@ type App struct {
 	Notify             func(ctx context.Context, notification Notification) error
 	Now                func() time.Time
 	summaries          *summaryCache
+	chatIndex          *claude.ChatIndex
+	chatIndexOnce      sync.Once
 }
 
 // Open prepares the taskdeck root and loads config.json. A config.json that cannot be read

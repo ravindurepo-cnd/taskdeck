@@ -7,11 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"taskdeck/internal/app"
+	"taskdeck/internal/claude/claudetest"
 	"taskdeck/internal/config"
 	"taskdeck/internal/runner"
 	"taskdeck/internal/runner/runnertest"
+	"taskdeck/internal/store"
 )
 
 // newImportApplication is a test app over a real repository with two worktrees, alpha-fix
@@ -148,5 +151,29 @@ func TestImportReportsABadRepo(t *testing.T) {
 	model := press(t, openModel(application), key("i"))
 	if model.form == nil || !strings.Contains(model.form.err, "not a git repository") {
 		t.Errorf("form = %+v", model.form)
+	}
+}
+
+func TestLinkChatDialog(t *testing.T) {
+	application, _ := newTestApplication(t, false)
+	worktree := t.TempDir()
+	task := &store.Task{Title: "Routes", Kind: store.KindCode, Worktree: &worktree}
+	if err := application.Store.Create(task, testNow); err != nil {
+		t.Fatal(err)
+	}
+	claudetest.Write(t, application.ClaudeProjectsRoot, "/orca/workspace", "orca-chat",
+		claudetest.UserPrompt("tests in "+worktree, testNow.Add(-time.Hour)),
+		claudetest.AgentText("Release the hold on CircleCI?", testNow.Add(-time.Hour), "end_turn"))
+	model := press(t, openModel(application), key("l"))
+	if view := plainView(model); !strings.Contains(view, "Link a chat") || !strings.Contains(view, "★ 1 ·") {
+		t.Fatalf("dialog:\n%s", view)
+	}
+	model = press(t, model, key("enter"))
+	links, _ := application.Store.Sessions(task.ID)
+	if len(links) != 1 || links[0].SessionID != "orca-chat" {
+		t.Errorf("links = %+v", links)
+	}
+	if !strings.Contains(plainView(model), "linked “untitled chat orca-cha” to Routes") {
+		t.Errorf("view:\n%s", plainView(model))
 	}
 }

@@ -18,9 +18,10 @@ type linkedSession struct {
 	hasTranscript  bool
 }
 
-// LinkNewSessions links sessions started in the task's worktree that taskdeck did not start
-// itself, such as the one /clear creates or a claude run by hand. Only worktrees are scanned:
-// a repo is shared by many tasks, so a session there cannot be told apart.
+// LinkNewSessions links every chat whose agent worked inside the task's worktree, wherever its
+// transcript is stored: started there, started in a parent folder and moved in, or started
+// by hand or by /clear. Only worktrees are matched: a repo is shared by many tasks, so a
+// chat there cannot be told apart (Link chat covers those).
 func (app *App) LinkNewSessions(task store.Task) int {
 	if task.Worktree == nil || *task.Worktree == "" {
 		return 0
@@ -31,16 +32,33 @@ func (app *App) LinkNewSessions(task store.Task) int {
 		known[link.SessionID] = true
 	}
 	linked := 0
-	for _, session := range claude.SessionsRecordingDir(app.ClaudeProjectsRoot, *task.Worktree, known) {
-		link := store.SessionLink{SessionID: session.SessionID, Created: app.Now(),
-			Worktree: *task.Worktree}
-		if app.Store.LinkSession(task.ID, link) == nil {
-			app.logEvent(task.ID, "link_session", map[string]any{"session_id": session.SessionID,
-				"found": "worktree"})
+	for _, chat := range app.refreshedChatIndex().ChatsRecording(*task.Worktree) {
+		if known[chat.SessionID] {
+			continue
+		}
+		if app.linkChat(task.ID, chat, "worktree") == nil {
 			linked++
 		}
 	}
 	return linked
+}
+
+// linkChat records a chat on a task; Worktree is where claude --resume must run for it.
+func (app *App) linkChat(taskID string, chat claude.ChatInfo, foundBy string) error {
+	link := store.SessionLink{SessionID: chat.SessionID, Created: app.Now(), Worktree: chat.ResumeDir}
+	if err := app.Store.LinkSession(taskID, link); err != nil {
+		return err
+	}
+	app.logEvent(taskID, "link_session", map[string]any{"session_id": chat.SessionID, "found": foundBy})
+	return nil
+}
+
+// refreshedChatIndex is the transcript index, brought up to date (the first call reads every
+// transcript once; later calls only read what was appended).
+func (app *App) refreshedChatIndex() *claude.ChatIndex {
+	app.chatIndexOnce.Do(func() { app.chatIndex = claude.NewChatIndex(app.ClaudeProjectsRoot) })
+	_ = app.chatIndex.Refresh()
+	return app.chatIndex
 }
 
 // currentSession is the linked session whose transcript changed most recently; sessions
@@ -112,9 +130,10 @@ func (app *App) seedPrompt(task store.Task, previous linkedSession) string {
 		briefText,
 		"",
 	}
-	if previous.hasTranscript {
+	switch {
+	case previous.hasTranscript:
 		lines = append(lines, "Previous transcript, if you need more detail: "+previous.transcriptPath)
-	} else {
+	case previous.link.SessionID != "":
 		lines = append(lines, "The previous session ("+previous.link.SessionID+") has no transcript on disk.")
 	}
 	lines = append(lines, "Reply with where things stand in two lines, then wait for my instruction.")

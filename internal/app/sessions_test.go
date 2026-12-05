@@ -3,12 +3,14 @@ package app
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"taskdeck/internal/claude/claudetest"
 	"taskdeck/internal/runner"
+	"taskdeck/internal/runner/runnertest"
 	"taskdeck/internal/store"
 )
 
@@ -23,6 +25,16 @@ func codeTaskWithSession(t *testing.T, application *App, sessionID string) (*sto
 		t.Fatal(err)
 	}
 	return task, worktree
+}
+
+// ageTranscript makes a transcript look untouched for ten minutes, so it does not count as a
+// chat open right now.
+func ageTranscript(t *testing.T, path string) {
+	t.Helper()
+	old := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func resumeWindowCommand(t *testing.T, application *App, taskID string) runner.Command {
@@ -57,9 +69,9 @@ func TestAddCodeTaskLinksItsSession(t *testing.T) {
 func TestResumeShortRecentSessionWithClaudeResume(t *testing.T) {
 	application := newTestApp(t)
 	task, worktree := codeTaskWithSession(t, application, "session-1")
-	claudetest.Write(t, application.ClaudeProjectsRoot, worktree, "session-1",
+	ageTranscript(t, claudetest.Write(t, application.ClaudeProjectsRoot, worktree, "session-1",
 		claudetest.UserPrompt("go", testNow.Add(-time.Hour)),
-		claudetest.AgentText("done?", testNow.Add(-time.Hour), "end_turn"))
+		claudetest.AgentText("done?", testNow.Add(-time.Hour), "end_turn")))
 	command := resumeWindowCommand(t, application, task.ID)
 	rendered := command.String()
 	if !strings.HasSuffix(rendered, "/usr/local/bin/claude --resume session-1") ||
@@ -160,7 +172,7 @@ func TestResumeRefusesWhenTheChatIsOpenElsewhere(t *testing.T) {
 		return server.respond(command)
 	}
 	_, err := application.Resume(context.Background(), task.ID)
-	if err == nil || !strings.Contains(err.Error(), "already has a claude running") {
+	if err == nil || !strings.Contains(err.Error(), "open outside this workspace") {
 		t.Fatalf("err = %v", err)
 	}
 	if _, opened := fakeRunnerOf(application).Find("tmux -L taskdeck new-"); opened {
@@ -181,8 +193,15 @@ func TestResumeRestartsAChatThatWasExited(t *testing.T) {
 		server.sessionExists = true
 		server.windows[task.ID] = "@4"
 		fakeRunnerOf(application).Respond = func(command runner.Command) (string, error) {
-			if command.Name == "lsof" && claudeRunning {
-				return "p77\nn" + worktree + "\n", nil
+			if verb, _ := runnertest.TmuxVerb(command); command.Name == "tmux" && verb == "display-message" {
+				return "500\n", nil
+			}
+			if command.Name == "ps" {
+				processes := "  500     1 /bin/sh\n  501   500 /bin/zsh\n"
+				if claudeRunning {
+					processes = "  500     1 /bin/sh\n  501   500 /Users/me/.local/bin/claude\n"
+				}
+				return processes, nil
 			}
 			return server.respond(command)
 		}
@@ -202,5 +221,58 @@ func TestResumeRestartsAChatThatWasExited(t *testing.T) {
 		if _, opened := fakeRunnerOf(application).Find("tmux -L taskdeck new-"); opened {
 			t.Error("a second window was opened")
 		}
+	}
+}
+
+func TestCodeTaskWithoutAChatStartsClaudeNotAShell(t *testing.T) {
+	application := newTestApp(t)
+	worktree := t.TempDir()
+	task := createTask(t, application, store.Task{Title: "No chat yet", Kind: store.KindCode, Worktree: &worktree})
+	command := resumeWindowCommand(t, application, task.ID)
+	if !strings.Contains(command.String(), "/usr/local/bin/claude --session-id") ||
+		valueAfter(command.Arguments, "-c") != worktree {
+		t.Errorf("window = %s", command.String())
+	}
+	if links, _ := application.Store.Sessions(task.ID); len(links) != 1 {
+		t.Errorf("new chat not linked: %+v", links)
+	}
+}
+
+func TestChatsThatMovedIntoTheWorktreeAreLinkedAndResumedFromTheirFolder(t *testing.T) {
+	application := newTestApp(t)
+	worktree := t.TempDir()
+	parent := filepath.Dir(worktree)
+	task := createTask(t, application, store.Task{Title: "Moved", Kind: store.KindCode, Worktree: &worktree})
+	path := claudetest.Write(t, application.ClaudeProjectsRoot, parent, "moved-chat",
+		claudetest.UserPrompt("start in the parent", testNow.Add(-2*time.Hour)))
+	file, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	_, _ = file.WriteString(`{"type":"assistant","cwd":"` + worktree + `","timestamp":"` +
+		testNow.Add(-time.Hour).UTC().Format(time.RFC3339) + `","message":{"content":[{"type":"text","text":"Done in the worktree."}],"stop_reason":"end_turn"}}` + "\n")
+	_ = file.Close()
+	old := time.Now().Add(-10 * time.Minute)
+	_ = os.Chtimes(path, old, old)
+	if linked := application.LinkNewSessions(*task); linked != 1 {
+		t.Fatalf("linked %d chats", linked)
+	}
+	links, _ := application.Store.Sessions(task.ID)
+	if links[0].SessionID != "moved-chat" || links[0].Worktree != parent {
+		t.Errorf("link = %+v", links[0])
+	}
+	command := resumeWindowCommand(t, application, task.ID)
+	if !strings.HasSuffix(command.String(), "--resume moved-chat") || valueAfter(command.Arguments, "-c") != parent {
+		t.Errorf("window = %s", command.String())
+	}
+}
+
+func TestResumeRefusesAChatWrittenMomentsAgo(t *testing.T) {
+	application := newTestApp(t)
+	task, worktree := codeTaskWithSession(t, application, "session-1")
+	claudetest.Write(t, application.ClaudeProjectsRoot, worktree, "session-1",
+		claudetest.UserPrompt("still typing in Orca", testNow.Add(-time.Minute)))
+	server := newFakeTmuxServer()
+	fakeRunnerOf(application).Respond = server.respond
+	if _, err := application.Resume(context.Background(), task.ID); err == nil ||
+		!strings.Contains(err.Error(), "open outside this workspace") {
+		t.Errorf("err = %v", err)
 	}
 }

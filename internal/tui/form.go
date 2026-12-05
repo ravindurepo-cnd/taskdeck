@@ -20,6 +20,7 @@ const (
 	formUpdate
 	formEdit
 	formImport
+	formLinkChat
 )
 
 type fieldKind int
@@ -401,6 +402,23 @@ func importForm(repo string, screenHeight int) *form {
 		},
 		focus:       focus,
 		submitLabel: "⇣ Import",
+	}
+}
+
+// linkChatForm lists recent chats to link to a task; the list fills in once the chats have
+// been searched for mentions of the task's folder.
+func linkChatForm(task store.Task, screenHeight int) *form {
+	chats := &formField{key: "chat", label: "Chat", kind: fieldList,
+		list: newListState(max(3, min(10, screenHeight-22)), "type to search titles and folders")}
+	chats.list.status = "Looking through your recent chats…"
+	subtitle := "Pick the chat that works on " + task.Title + "; its agent then updates this task."
+	return &form{
+		kind:        formLinkChat,
+		title:       "Link a chat",
+		subtitle:    subtitle,
+		fields:      []*formField{chats},
+		submitLabel: "⇄ Link",
+		targetID:    task.ID,
 	}
 }
 

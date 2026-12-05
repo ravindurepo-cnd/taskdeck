@@ -3,7 +3,6 @@ package claude_test
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -118,36 +117,6 @@ func TestTailKeepsLastProseMessages(t *testing.T) {
 	lines, err := claude.Tail(path, 2)
 	if err != nil || len(lines) != 2 || lines[0] != "assistant: second line" || lines[1] != "user: third" {
 		t.Errorf("Tail = %q, %v", lines, err)
-	}
-}
-
-func TestSessionsRecordingDir(t *testing.T) {
-	root := t.TempDir()
-	older := claudetest.Write(t, root, "/work/repo-a", "older",
-		claudetest.UserPrompt("one", minutes(1)))
-	newer := claudetest.Write(t, root, "/work/repo-a", "newer",
-		claudetest.UserPrompt("two", minutes(2)))
-	claudetest.Write(t, root, "/work/repo/a", "collides",
-		claudetest.UserPrompt("other dir, same encoded folder", minutes(3)))
-	folder := filepath.Dir(older)
-	_ = os.WriteFile(filepath.Join(folder, "older.orphaned-1-abc.jsonl"), []byte("{}\n"), 0o600)
-	_ = os.WriteFile(filepath.Join(folder, "empty.jsonl"), []byte(`{"type":"mode"}`+"\n"), 0o600)
-	moved := `{"type":"user","cwd":"/work","message":{"content":"start elsewhere"}}` + "\n" +
-		`{"type":"user","cwd":"/work/repo-a","message":{"content":"moved in"}}` + "\n"
-	_ = os.WriteFile(filepath.Join(folder, "moved.jsonl"), []byte(moved), 0o600)
-	_ = os.Chtimes(filepath.Join(folder, "moved.jsonl"), minutes(0), minutes(0))
-	_ = os.Chtimes(older, minutes(1), minutes(1))
-	_ = os.Chtimes(newer, minutes(2), minutes(2))
-	sessions := claude.SessionsRecordingDir(root, "/work/repo-a", nil)
-	var ids []string
-	for _, session := range sessions {
-		ids = append(ids, session.SessionID)
-	}
-	if strings.Join(ids, ",") != "newer,older,moved" {
-		t.Errorf("sessions = %v", ids)
-	}
-	if skipped := claude.SessionsRecordingDir(root, "/work/repo-a", map[string]bool{"newer": true}); len(skipped) != 2 {
-		t.Errorf("skip list ignored: %+v", skipped)
 	}
 }
 

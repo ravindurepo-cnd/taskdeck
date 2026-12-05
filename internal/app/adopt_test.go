@@ -74,9 +74,10 @@ func newAdoptFixture(t *testing.T) *adoptFixture {
 func (fixture *adoptFixture) writeSession(t *testing.T) (time.Time, time.Time) {
 	t.Helper()
 	started, finished := testNow.Add(-2*time.Hour), testNow.Add(-time.Hour)
-	claudetest.Write(t, fixture.application.ClaudeProjectsRoot, fixture.featureOne, "session-1",
+	path := claudetest.Write(t, fixture.application.ClaudeProjectsRoot, fixture.featureOne, "session-1",
 		claudetest.UserPrompt("build feature one", started),
 		claudetest.AgentText("Feature one works. Should I open the PR?", finished, "end_turn"))
+	ageTranscript(t, path)
 	return started, finished
 }
 

@@ -4,8 +4,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
+	"taskdeck/internal/runner"
 	"taskdeck/internal/store"
 	"taskdeck/internal/tmux"
 )
@@ -20,12 +24,14 @@ type ResumeResult struct {
 }
 
 // windowPlan is what a new task window runs, and where; newSessionID is set when the window
-// starts a session that must be linked once the window is open.
+// starts a session that must be linked once the window is open, and resumedPath is the
+// transcript of a chat being resumed.
 type windowPlan struct {
 	dir          string
 	command      []string
 	description  string
 	newSessionID string
+	resumedPath  string
 }
 
 // Resume brings a task back: it clears a passed wake time, opens the task's tmux window (or
@@ -47,7 +53,7 @@ func (app *App) Resume(ctx context.Context, id string) (ResumeResult, error) {
 	if err != nil {
 		return result, err
 	}
-	if found && app.chatHasEnded(ctx, *task) {
+	if found && app.chatHasEnded(ctx, *task, windowID) {
 		app.LinkNewSessions(*task)
 		plan := app.planWindow(*task)
 		if len(plan.command) > 0 {
@@ -63,9 +69,9 @@ func (app *App) Resume(ctx context.Context, id string) (ResumeResult, error) {
 	if !found {
 		app.LinkNewSessions(*task)
 		plan := app.planWindow(*task)
-		if len(plan.command) > 0 && app.isClaudeRunningIn(ctx, plan.dir) {
-			return result, fmt.Errorf("%s already has a claude running in %s, outside this workspace; "+
-				"finish or close that chat first, then open it here", task.Title, tildePath(plan.dir))
+		if len(plan.command) > 0 && app.chatOpenElsewhere(ctx, *task, plan) {
+			return result, fmt.Errorf("%s's chat is open outside this workspace (another terminal or "+
+				"Orca); finish or close it there first, then open it here", task.Title)
 		}
 		if windowID, err = app.openTaskWindow(ctx, *task, plan.dir, plan.command); err != nil {
 			return result, err
@@ -94,10 +100,68 @@ func (app *App) Resume(ctx context.Context, id string) (ResumeResult, error) {
 	return result, nil
 }
 
-// chatHasEnded reports whether a code task's window is open but no claude runs in its
-// folder any more (after /exit or a crash), so only a shell is left in it.
-func (app *App) chatHasEnded(ctx context.Context, task store.Task) bool {
-	return task.Kind == store.KindCode && task.WorkDir() != "" && !app.isClaudeRunningIn(ctx, task.WorkDir())
+// chatHasEnded reports whether a code task's window is open but no claude runs in it any more
+// (after /exit or a crash), so only a shell is left. It looks at the window's own process
+// tree, because the chat may run from a folder other than the worktree.
+func (app *App) chatHasEnded(ctx context.Context, task store.Task, windowID string) bool {
+	if task.Kind != store.KindCode {
+		return false
+	}
+	panePID, err := app.Tmux.PanePID(ctx, windowID)
+	if err != nil {
+		return false
+	}
+	return !app.hasClaudeUnder(ctx, panePID)
+}
+
+// recentlyActive is how long after its last write a transcript counts as an open chat.
+const recentlyActive = 3 * time.Minute
+
+// chatOpenElsewhere reports whether starting this plan would put a second agent on a chat:
+// a claude already works in the worktree, or the chat being resumed was written moments ago.
+func (app *App) chatOpenElsewhere(ctx context.Context, task store.Task, plan windowPlan) bool {
+	if task.WorkDir() != "" && app.isClaudeRunningIn(ctx, task.WorkDir()) {
+		return true
+	}
+	return plan.resumedPath != "" && app.isTranscriptRecent(plan.resumedPath)
+}
+
+func (app *App) isTranscriptRecent(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && time.Since(info.ModTime()) < recentlyActive
+}
+
+// hasClaudeUnder reports whether a process named claude descends from pid.
+func (app *App) hasClaudeUnder(ctx context.Context, pid int) bool {
+	output, err := app.Runner.Run(ctx, runner.Command{Name: "ps", Arguments: []string{"-A", "-o", "pid=,ppid=,comm="}})
+	if err != nil {
+		return false
+	}
+	children := map[int][]int{}
+	names := map[int]string{}
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		child, childErr := strconv.Atoi(fields[0])
+		parent, parentErr := strconv.Atoi(fields[1])
+		if childErr != nil || parentErr != nil {
+			continue
+		}
+		children[parent] = append(children[parent], child)
+		names[child] = filepath.Base(strings.Join(fields[2:], " "))
+	}
+	pending := []int{pid}
+	for len(pending) > 0 {
+		current := pending[0]
+		pending = pending[1:]
+		if names[current] == "claude" {
+			return true
+		}
+		pending = append(pending, children[current]...)
+	}
+	return false
 }
 
 // planWindow decides what a new task window runs: a shell when no session is linked,
@@ -106,23 +170,34 @@ func (app *App) chatHasEnded(ctx context.Context, task store.Task) bool {
 func (app *App) planWindow(task store.Task) windowPlan {
 	session, found := app.currentSession(task)
 	if !found {
+		if task.Kind == store.KindCode && task.WorkDir() != "" {
+			return app.freshChatPlan(task, linkedSession{})
+		}
 		return windowPlan{dir: app.workDirOrHome(task), description: "shell"}
 	}
-	dir := sessionDir(task, session.link)
-	if dir == "" {
-		dir = app.workDirOrHome(task)
-	}
 	if app.isResumable(session) {
+		dir := sessionDir(task, session.link)
+		if dir == "" {
+			dir = app.workDirOrHome(task)
+		}
 		return windowPlan{
 			dir:         dir,
 			command:     app.claudeCommand("--resume", session.link.SessionID),
 			description: "claude --resume " + shortSessionID(session.link.SessionID),
+			resumedPath: session.transcriptPath,
 		}
 	}
+	return app.freshChatPlan(task, session)
+}
+
+// freshChatPlan starts a new chat in the task's own folder, seeded with the brief and, when
+// there was one, the previous chat's transcript path.
+func (app *App) freshChatPlan(task store.Task, previous linkedSession) windowPlan {
 	newSessionID := NewSessionID()
+	prompt := app.seedPrompt(task, previous)
 	return windowPlan{
-		dir:          dir,
-		command:      app.claudeCommand("--session-id", newSessionID, "--", app.seedPrompt(task, session)),
+		dir:          app.workDirOrHome(task),
+		command:      app.claudeCommand("--session-id", newSessionID, "--", prompt),
 		description:  "new claude session seeded with the brief",
 		newSessionID: newSessionID,
 	}

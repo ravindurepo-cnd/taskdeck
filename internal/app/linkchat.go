@@ -1,0 +1,76 @@
+package app
+
+import (
+	"errors"
+	"sort"
+	"time"
+
+	"taskdeck/internal/claude"
+	"taskdeck/internal/store"
+)
+
+// linkableChatAge is how far back Link chat looks.
+const linkableChatAge = 14 * 24 * time.Hour
+
+// ChatChoice is a chat offered for linking, with how often it mentions the task's folder.
+type ChatChoice struct {
+	Chat     claude.ChatInfo
+	Mentions int
+}
+
+// ChatsToLink lists recent chats not linked to the task yet. When the task has a folder,
+// chats that mention it come first, most mentions first, because a chat can work on a
+// worktree from another folder (an Orca workspace, say); the rest follow newest first.
+func (app *App) ChatsToLink(taskID string) ([]ChatChoice, error) {
+	task, err := app.Store.Load(taskID)
+	if err != nil {
+		return nil, err
+	}
+	links, _ := app.Store.Sessions(task.ID)
+	linked := map[string]bool{}
+	for _, link := range links {
+		linked[link.SessionID] = true
+	}
+	var choices []ChatChoice
+	for _, chat := range app.refreshedChatIndex().Recent(time.Now().Add(-linkableChatAge)) {
+		if linked[chat.SessionID] {
+			continue
+		}
+		choice := ChatChoice{Chat: chat}
+		if task.WorkDir() != "" {
+			choice.Mentions = claude.CountMentions(chat.Path, task.WorkDir())
+		}
+		choices = append(choices, choice)
+	}
+	sort.SliceStable(choices, func(first, second int) bool {
+		if choices[first].Mentions != choices[second].Mentions {
+			return choices[first].Mentions > choices[second].Mentions
+		}
+		return choices[first].Chat.ModTime.After(choices[second].Chat.ModTime)
+	})
+	return choices, nil
+}
+
+// LinkChatToTask links a chosen chat and reads it straight away, so the task's status and
+// agent state come from it without waiting for the next refresh.
+func (app *App) LinkChatToTask(taskID, sessionID string) (*store.Task, error) {
+	chat, found := app.refreshedChatIndex().Get(sessionID)
+	if !found {
+		return nil, errors.New("that chat is no longer on disk")
+	}
+	if err := app.linkChat(taskID, chat, "picked"); err != nil {
+		return nil, err
+	}
+	task, err := app.Store.Load(taskID)
+	if err != nil {
+		return nil, err
+	}
+	if !app.syncTask(task) {
+		if session, ok := app.currentSession(*task); ok && session.hasTranscript &&
+			(task.StatusLine == "" || task.StatusLine == adoptedWithoutSession) {
+			task.StatusLine = StatusLineFrom(session.summary.LastAgentText)
+			_ = app.Store.Save(task)
+		}
+	}
+	return task, nil
+}

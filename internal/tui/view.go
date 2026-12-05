@@ -259,7 +259,7 @@ func (model Model) cardButtons(task store.Task) ([]string, []string) {
 			{"needs", needsLabel, buttonSecondary}}
 	}
 	more := []button{{"edit", "✐ Edit", buttonSecondary}, {"park", "⏸ Park", buttonSecondary},
-		{"done", "✓ Done", buttonSecondary}}
+		{"done", "✓ Done", buttonSecondary}, {"link", "⇄ Link chat", buttonSecondary}}
 	render := func(buttons []button) []string {
 		var rendered []string
 		for _, entry := range buttons {
@@ -317,6 +317,8 @@ func (model Model) renderFooter(width int) string {
 	hints := [][2]string{{"↑↓", "move"}, {"⏎", "open"}, {"u", "update"}, {"e", "edit"}, {"p", "park"},
 		{"d", "done"}, {"n", "needs me"}, {"a", "new"}, {"i", "import"}, {"/", "search"}, {"q", "leave"}}
 	switch {
+	case model.form != nil && model.form.kind == formLinkChat:
+		hints = [][2]string{{"type", "to search"}, {"↑↓", "choose"}, {"⏎", "link"}, {"esc", "cancel"}}
 	case model.form != nil && model.form.kind == formImport:
 		hints = [][2]string{{"type", "to search"}, {"↑↓", "choose"}, {"tab", "repo"}, {"⏎", "import"}, {"esc", "cancel"}}
 	case model.form != nil:

@@ -70,6 +70,13 @@ type boardLoadedMessage struct {
 
 type refreshTickMessage struct{}
 
+// chatsListedMessage carries the chats that can be linked to a task.
+type chatsListedMessage struct {
+	taskID  string
+	choices []app.ChatChoice
+	err     error
+}
+
 // worktreesScannedMessage carries the worktrees of repo that can be imported.
 type worktreesScannedMessage struct {
 	repo       string
@@ -143,6 +150,9 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return model.finishOperation(message)
 	case worktreesScannedMessage:
 		model.showScannedWorktrees(message)
+		return model, nil
+	case chatsListedMessage:
+		model.showLinkableChats(message)
 		return model, nil
 	case tea.MouseMsg:
 		return model.handleMouse(message)
@@ -231,8 +241,80 @@ func (model Model) runTaskAction(action string) (tea.Model, tea.Cmd) {
 		model.form = doneForm(task)
 	case "n":
 		return model, model.toggleNeedsMe(task.ID)
+	case "l":
+		return model.openLinkChat(task)
 	}
 	return model, nil
+}
+
+// openLinkChat opens the Link chat dialog and lists candidate chats in the background.
+func (model Model) openLinkChat(task store.Task) (tea.Model, tea.Cmd) {
+	model.form = linkChatForm(task, model.height)
+	application := model.application
+	return model, func() tea.Msg {
+		choices, err := application.ChatsToLink(task.ID)
+		return chatsListedMessage{taskID: task.ID, choices: choices, err: err}
+	}
+}
+
+func (model *Model) showLinkableChats(message chatsListedMessage) {
+	current := model.form
+	if current == nil || current.kind != formLinkChat || current.targetID != message.taskID {
+		return
+	}
+	list := current.field("chat").list
+	if message.err != nil {
+		list.setItems(nil, "Could not list chats.")
+		current.err = message.err.Error()
+		return
+	}
+	var items []listItem
+	for _, choice := range message.choices {
+		title := choice.Chat.Title
+		if title == "" {
+			title = "untitled chat " + shortSessionID(choice.Chat.SessionID)
+		}
+		detail := choice.Chat.ModTime.Local().Format("01/02/06 15:04")
+		if choice.Mentions > 0 {
+			detail = fmt.Sprintf("★ %d · %s", choice.Mentions, choice.Chat.ModTime.Local().Format("01/02/06"))
+		}
+		items = append(items, listItem{value: choice.Chat.SessionID, label: title, detail: detail,
+			footnote: "in " + tildePath(choice.Chat.ResumeDir) + mentionNote(choice.Mentions)})
+	}
+	list.setItems(items, "No recent chats to link.")
+}
+
+func mentionNote(mentions int) string {
+	if mentions == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" · mentions this task's folder %d times", mentions)
+}
+
+func shortSessionID(sessionID string) string {
+	if len(sessionID) > 8 {
+		return sessionID[:8]
+	}
+	return sessionID
+}
+
+// submitLinkChat links the chosen chat to the task.
+func (model Model) submitLinkChat(current *form) (tea.Model, tea.Cmd) {
+	item, ok := current.field("chat").list.selectedItem()
+	if !ok {
+		current.err = "pick a chat from the list"
+		return model, nil
+	}
+	model.form = nil
+	application := model.application
+	targetID := current.targetID
+	return model, runOperation(func() (operationFinishedMessage, error) {
+		task, err := application.LinkChatToTask(targetID, item.value)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: "linked “" + item.label + "” to " + task.Title, selectID: task.ID}, nil
+	})
 }
 
 // open is what Enter does: a code task's chat opens; any other task opens its Update
@@ -397,6 +479,9 @@ func (model Model) submitForm() (tea.Model, tea.Cmd) {
 	current := model.form
 	if current.kind == formImport {
 		return model.submitImport(current)
+	}
+	if current.kind == formLinkChat {
+		return model.submitLinkChat(current)
 	}
 	command, err := model.formCommand(current)
 	if err != nil {
@@ -595,10 +680,10 @@ func (model Model) handleMouse(mouse tea.MouseMsg) (tea.Model, tea.Cmd) {
 // headerActions and cardActions are the button zones; actionKeys is the key each stands for.
 var (
 	headerActions = []string{"new", "import", "search"}
-	cardActions   = []string{"open", "update", "edit", "park", "done", "needs"}
+	cardActions   = []string{"open", "update", "edit", "park", "done", "needs", "link"}
 	actionKeys    = map[string]string{
 		"new": "a", "import": "i", "search": "/", "open": "enter", "update": "u", "edit": "e", "park": "p",
-		"done": "d", "needs": "n",
+		"done": "d", "needs": "n", "link": "l",
 	}
 )
 

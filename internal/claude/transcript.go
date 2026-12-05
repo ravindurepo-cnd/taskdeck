@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 )
@@ -324,60 +323,4 @@ func isCommandNoise(text string) bool {
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
-}
-
-// SessionFile is a transcript found on disk.
-type SessionFile struct {
-	SessionID string
-	Path      string
-	ModTime   time.Time
-}
-
-// SessionsRecordingDir lists the transcripts in workDir's project folder that record workDir
-// itself as a working directory on at least one entry, newest first. A session can start
-// elsewhere and move into a worktree, and two directories can encode to the same folder, so
-// the recorded path is what counts. Session ids in skip are not read at all.
-func SessionsRecordingDir(root, workDir string, skip map[string]bool) []SessionFile {
-	matches, _ := filepath.Glob(filepath.Join(ProjectDir(root, workDir), "*.jsonl"))
-	var sessions []SessionFile
-	for _, path := range matches {
-		sessionID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		if !IsSessionID(sessionID) || skip[sessionID] {
-			continue
-		}
-		info, err := os.Stat(path)
-		if err != nil || !recordsWorkDir(path, workDir) {
-			continue
-		}
-		sessions = append(sessions, SessionFile{SessionID: sessionID, Path: path, ModTime: info.ModTime()})
-	}
-	sort.Slice(sessions, func(first, second int) bool {
-		return sessions[first].ModTime.After(sessions[second].ModTime)
-	})
-	return sessions
-}
-
-// recordsWorkDir searches the raw bytes for "cwd":"<workDir>", which is far cheaper than
-// decoding a transcript that can run to hundreds of megabytes.
-func recordsWorkDir(path, workDir string) bool {
-	needle := []byte(`"cwd":"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(filepath.Clean(workDir)) + `"`)
-	file, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-	buffer := make([]byte, 1<<20)
-	carry := 0
-	for {
-		count, readErr := file.Read(buffer[carry:])
-		window := buffer[:carry+count]
-		if bytes.Contains(window, needle) {
-			return true
-		}
-		if readErr != nil {
-			return false
-		}
-		carry = min(len(needle)-1, len(window))
-		copy(buffer, window[len(window)-carry:])
-	}
 }

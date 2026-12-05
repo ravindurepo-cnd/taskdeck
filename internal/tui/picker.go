@@ -14,6 +14,7 @@ type listItem struct {
 	value          string
 	label          string
 	detail         string
+	footnote       string
 	disabledReason string
 }
 
@@ -39,7 +40,8 @@ func (list *listState) filtered() []listItem {
 	}
 	var matches []listItem
 	for _, item := range list.items {
-		if strings.Contains(strings.ToLower(item.label), query) || strings.Contains(strings.ToLower(item.value), query) {
+		if strings.Contains(strings.ToLower(item.label), query) || strings.Contains(strings.ToLower(item.value), query) ||
+			strings.Contains(strings.ToLower(item.detail), query) {
 			matches = append(matches, item)
 		}
 	}
@@ -109,7 +111,11 @@ func (list *listState) render(width int, focused bool, marks marker, fieldKey st
 	}
 	box := renderInputBox(strings.Join(lines, "\n"), width, focused)
 	if item, ok := list.selectedItem(); ok && list.status == "" {
-		box += "\n" + styleMuted.Render("  "+truncatePathFromLeft(tildePath(item.value), width-2))
+		footnote := item.footnote
+		if footnote == "" {
+			footnote = tildePath(item.value)
+		}
+		box += "\n" + styleMuted.Render("  "+truncatePathFromLeft(footnote, width-2))
 	}
 	return box
 }
