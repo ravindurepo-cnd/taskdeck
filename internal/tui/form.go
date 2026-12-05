@@ -19,6 +19,7 @@ const (
 	formDone
 	formUpdate
 	formEdit
+	formImport
 )
 
 type fieldKind int
@@ -26,6 +27,7 @@ type fieldKind int
 const (
 	fieldText fieldKind = iota
 	fieldChoice
+	fieldList
 )
 
 type choiceOption struct {
@@ -42,6 +44,7 @@ type formField struct {
 	editor  lineEditor
 	options []choiceOption
 	chosen  int
+	list    *listState
 	visible func(current *form) bool
 }
 
@@ -57,6 +60,7 @@ type form struct {
 	danger      bool
 	err         string
 	targetID    string
+	listedRepo  string
 }
 
 // formAction is what a key did to a form.
@@ -149,14 +153,27 @@ func (current *form) handleKey(key tea.KeyMsg) formAction {
 		return formCancelled
 	case "enter":
 		return formSubmitted
-	case "tab", "down":
+	case "tab":
 		current.moveFocus(1)
 		return formEditing
-	case "shift+tab", "up":
+	case "shift+tab":
 		current.moveFocus(-1)
 		return formEditing
 	}
 	field := current.focusedField()
+	if field != nil && field.kind == fieldList {
+		field.list.handleKey(key)
+		current.err = ""
+		return formEditing
+	}
+	switch key.String() {
+	case "down":
+		current.moveFocus(1)
+		return formEditing
+	case "up":
+		current.moveFocus(-1)
+		return formEditing
+	}
 	if field == nil {
 		switch key.String() {
 		case "y":
@@ -219,6 +236,10 @@ func (current *form) render(screenWidth int, marks marker) string {
 			labelStyle = labelStyle.Foreground(colorAccent)
 		}
 		lines = append(lines, "", labelStyle.Render(field.label))
+		if field.kind == fieldList {
+			lines = append(lines, field.list.render(innerWidth, isFocused, marks, field.key))
+			continue
+		}
 		if field.kind == fieldChoice {
 			var chips []string
 			for index, option := range field.options {
@@ -357,6 +378,29 @@ func editForm(task store.Task) *form {
 		},
 		submitLabel: "Save",
 		targetID:    task.ID,
+	}
+}
+
+// importForm asks which existing worktree to bring in: the repo to look in (enter looks
+// again after changing it) and a searchable list of its worktrees that are not tasks yet.
+func importForm(repo string, screenHeight int) *form {
+	worktrees := &formField{key: "worktree", label: "Worktree", kind: fieldList,
+		list: newListState(max(3, min(10, screenHeight-24)), "type to search branches and folders")}
+	worktrees.list.status = "Type the repo folder above and press enter."
+	focus := 0
+	if repo != "" {
+		focus = 1
+	}
+	return &form{
+		kind:     formImport,
+		title:    "Import a worktree",
+		subtitle: "It becomes a parked code task, with its Claude chats linked and a brief written.",
+		fields: []*formField{
+			textField("repo", "Repo (enter to look again)", repo, "/path/to/a/local/git/checkout"),
+			worktrees,
+		},
+		focus:       focus,
+		submitLabel: "⇣ Import",
 	}
 }
 

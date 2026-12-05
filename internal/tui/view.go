@@ -39,6 +39,7 @@ func (model Model) renderHeader(width int) string {
 	left := lipgloss.JoinHorizontal(lipgloss.Center, " ", brand, "    ", middle)
 	buttons := lipgloss.JoinHorizontal(lipgloss.Top,
 		model.zones.Mark("btn:new", renderButton("+ New task", buttonPrimary)), " ",
+		model.zones.Mark("btn:import", renderButton("⇣ Import", buttonSecondary)), " ",
 		model.zones.Mark("btn:search", renderButton("⌕ Search", buttonSecondary)), " ")
 	gap := max(1, width-lipgloss.Width(left)-lipgloss.Width(buttons))
 	return lipgloss.JoinHorizontal(lipgloss.Center, left, strings.Repeat(" ", gap), buttons)
@@ -314,8 +315,10 @@ func (model Model) renderFooter(width int) string {
 		return " " + truncateText(style.Render(icon+oneLine(model.message)), width-2)
 	}
 	hints := [][2]string{{"↑↓", "move"}, {"⏎", "open"}, {"u", "update"}, {"e", "edit"}, {"p", "park"},
-		{"d", "done"}, {"n", "needs me"}, {"a", "new"}, {"/", "search"}, {"q", "leave"}}
+		{"d", "done"}, {"n", "needs me"}, {"a", "new"}, {"i", "import"}, {"/", "search"}, {"q", "leave"}}
 	switch {
+	case model.form != nil && model.form.kind == formImport:
+		hints = [][2]string{{"type", "to search"}, {"↑↓", "choose"}, {"tab", "repo"}, {"⏎", "import"}, {"esc", "cancel"}}
 	case model.form != nil:
 		hints = [][2]string{{"tab", "next field"}, {"⏎", "save"}, {"esc", "cancel"}}
 	case model.searching:

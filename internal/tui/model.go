@@ -4,6 +4,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -69,6 +70,13 @@ type boardLoadedMessage struct {
 
 type refreshTickMessage struct{}
 
+// worktreesScannedMessage carries the worktrees of repo that can be imported.
+type worktreesScannedMessage struct {
+	repo       string
+	candidates []app.AdoptCandidate
+	err        error
+}
+
 // operationFinishedMessage reports a finished flow; selectID moves the cursor to a task, and
 // quit closes the home screen and prints text.
 type operationFinishedMessage struct {
@@ -133,6 +141,9 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return model, tea.Batch(model.syncAndLoadBoard(), scheduleRefresh())
 	case operationFinishedMessage:
 		return model.finishOperation(message)
+	case worktreesScannedMessage:
+		model.showScannedWorktrees(message)
+		return model, nil
 	case tea.MouseMsg:
 		return model.handleMouse(message)
 	case tea.KeyMsg:
@@ -193,6 +204,8 @@ func (model Model) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		model.rebuildRows()
 	case "a":
 		model.form = newTaskForm(model.application.RememberedRepo())
+	case "i":
+		return model.openImport()
 	default:
 		return model.runTaskAction(key.String())
 	}
@@ -280,9 +293,111 @@ func (model Model) handleFormKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return model, nil
 }
 
+// openImport opens the import dialog and starts looking for worktrees in the suggested repo.
+func (model Model) openImport() (tea.Model, tea.Cmd) {
+	repo := model.application.SuggestedRepo()
+	model.form = importForm(repo, model.height)
+	if repo == "" {
+		return model, nil
+	}
+	return model, model.scanWorktrees(model.form, repo)
+}
+
+// scanWorktrees lists repo's importable worktrees in the background; only the latest scan's
+// answer is shown.
+func (model Model) scanWorktrees(current *form, repo string) tea.Cmd {
+	current.listedRepo = repo
+	current.err = ""
+	current.field("worktree").list.setItems(nil, "Looking for worktrees in "+tildePath(repo)+"…")
+	application := model.application
+	return func() tea.Msg {
+		candidates, err := application.ScanAdoptable(context.Background(), repo)
+		return worktreesScannedMessage{repo: repo, candidates: app.SortedCandidates(candidates), err: err}
+	}
+}
+
+func (model *Model) showScannedWorktrees(message worktreesScannedMessage) {
+	current := model.form
+	if current == nil || current.kind != formImport || current.listedRepo != message.repo {
+		return
+	}
+	list := current.field("worktree").list
+	if message.err != nil {
+		list.setItems(nil, "Could not list worktrees here.")
+		current.err = message.err.Error()
+		return
+	}
+	var items []listItem
+	for _, candidate := range message.candidates {
+		item := listItem{value: candidate.Worktree.Path, label: candidate.Worktree.BranchName(),
+			detail: describeCandidate(candidate)}
+		if candidate.Missing {
+			item.disabledReason = "missing on disk"
+		}
+		items = append(items, item)
+	}
+	list.setItems(items, "Every worktree here is already a task.")
+	current.focusField("worktree")
+}
+
+func describeCandidate(candidate app.AdoptCandidate) string {
+	chats := "no chats"
+	switch {
+	case candidate.Sessions == 1:
+		chats = "1 chat"
+	case candidate.Sessions > 1:
+		chats = strconv.Itoa(candidate.Sessions) + " chats"
+	}
+	if candidate.LastCommit.IsZero() {
+		return chats
+	}
+	return chats + " · " + candidate.LastCommit.Local().Format("01/02/06")
+}
+
+// submitImport looks again when the repo was changed, and otherwise imports the chosen
+// worktree in the background (writing its brief takes a while).
+func (model Model) submitImport(current *form) (tea.Model, tea.Cmd) {
+	repo := current.text("repo")
+	if repo == "" {
+		current.focusField("repo")
+		current.err = "type the repo folder to look in"
+		return model, nil
+	}
+	if repo != current.listedRepo {
+		return model, model.scanWorktrees(current, repo)
+	}
+	item, ok := current.field("worktree").list.selectedItem()
+	if !ok {
+		current.err = "pick a worktree from the list"
+		return model, nil
+	}
+	if item.disabledReason != "" {
+		current.err = item.label + " is missing on disk; run `git worktree prune` in the repo"
+		return model, nil
+	}
+	model.form = nil
+	model.message = "importing " + item.label + "… writing its brief from its chats"
+	application := model.application
+	return model, runOperation(func() (operationFinishedMessage, error) {
+		result, err := application.Adopt(context.Background(), app.AdoptRequest{Path: item.value})
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		text := fmt.Sprintf("imported %s (%d chat(s) linked); it is parked until you open it",
+			result.Task.Title, result.SessionsLinked)
+		if result.AlreadyAdopted {
+			text = result.Task.Title + " is already a task"
+		}
+		return operationFinishedMessage{text: text, selectID: result.Task.ID}, nil
+	})
+}
+
 // submitForm validates the dialog and starts its flow; a validation error keeps it open.
 func (model Model) submitForm() (tea.Model, tea.Cmd) {
 	current := model.form
+	if current.kind == formImport {
+		return model.submitImport(current)
+	}
 	command, err := model.formCommand(current)
 	if err != nil {
 		current.err = err.Error()
@@ -479,16 +594,16 @@ func (model Model) handleMouse(mouse tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 // headerActions and cardActions are the button zones; actionKeys is the key each stands for.
 var (
-	headerActions = []string{"new", "search"}
+	headerActions = []string{"new", "import", "search"}
 	cardActions   = []string{"open", "update", "edit", "park", "done", "needs"}
 	actionKeys    = map[string]string{
-		"new": "a", "search": "/", "open": "enter", "update": "u", "edit": "e", "park": "p",
+		"new": "a", "import": "i", "search": "/", "open": "enter", "update": "u", "edit": "e", "park": "p",
 		"done": "d", "needs": "n",
 	}
 )
 
 func (model Model) clickAction(action string) (tea.Model, tea.Cmd) {
-	if action == "new" || action == "search" {
+	if action == "new" || action == "import" || action == "search" {
 		return model.handleListKey(keyFor(actionKeys[action]))
 	}
 	return model.runTaskAction(actionKeys[action])
@@ -518,6 +633,16 @@ func (model Model) clickForm(mouse tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return model.submitForm()
 	}
 	for _, field := range current.visibleFields() {
+		if field.kind == fieldList {
+			for index := range field.list.filtered() {
+				if model.zones.Get("item:" + field.key + ":" + strconv.Itoa(index)).InBounds(mouse) {
+					field.list.selected = index
+					current.focusField(field.key)
+					current.err = ""
+					return model, nil
+				}
+			}
+		}
 		for index, option := range field.options {
 			if model.zones.Get("chip:" + field.key + ":" + option.value).InBounds(mouse) {
 				field.chosen = index

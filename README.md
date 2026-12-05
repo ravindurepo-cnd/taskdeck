@@ -41,6 +41,7 @@ action. Everything is clickable; click a selected row again to open it.
 | `d` | done: archive (asks first; worktree and chat history stay on disk) |
 | `n` | flag or unflag as your move |
 | `a` | new task (a code task creates a branch, worktree and chat) |
+| `i` | import an existing worktree (also the **⇣ Import** button) |
 | `/` | search; `esc` clears |
 | `r` | refresh now |
 | `q` | leave the workspace (agents keep running) |
@@ -60,6 +61,10 @@ Dates are shown as MM/DD/YY.
 - Turn them off with `"notifications": false` in `~/.taskdeck/config.json`.
 
 ## Bringing in existing work
+
+Click **⇣ Import** (or press `i`): it lists the worktrees of your last-used repo that aren't tasks
+yet, with how many Claude chats each has. Type to search, pick one, press Import. Change the repo
+folder at the top and press enter to look somewhere else. From the shell:
 
 ```
 taskdeck adopt <worktree> [--title "…"]   # one worktree, as a parked code task

@@ -51,6 +51,21 @@ func (app *App) RememberedRepo() string {
 	return app.Config.DefaultRepo
 }
 
+// SuggestedRepo is the repo to offer when importing: the remembered one, else the repo of
+// an open task.
+func (app *App) SuggestedRepo() string {
+	if repo := app.RememberedRepo(); repo != "" {
+		return repo
+	}
+	tasks, _, _ := app.Store.List()
+	for _, task := range tasks {
+		if task.Repo != nil && *task.Repo != "" {
+			return *task.Repo
+		}
+	}
+	return ""
+}
+
 // addCodeTask creates a branch and worktree next to the repo, the task folder, and a tmux
 // window running claude in the worktree, with the investigation prompt when asked for.
 func (app *App) addCodeTask(ctx context.Context, request AddRequest) (AddResult, error) {
