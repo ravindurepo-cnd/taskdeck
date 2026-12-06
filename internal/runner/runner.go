@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // Command is one external command; a nil Env inherits this process's environment.
@@ -33,10 +35,19 @@ type Runner interface {
 // Exec runs commands for real.
 type Exec struct{}
 
+// waitAfterKill bounds how long Run waits for output once a timed-out command was killed.
+const waitAfterKill = 3 * time.Second
+
 // Run runs the command; a failure carries the command's standard error, which is where git,
-// tmux and claude explain themselves.
+// tmux and claude explain themselves. Each command gets its own process group, so a timeout
+// kills it together with any helpers it started that still hold its output open.
 func (Exec) Run(ctx context.Context, command Command) (string, error) {
 	process := exec.CommandContext(ctx, command.Name, command.Arguments...)
+	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	process.Cancel = func() error {
+		return syscall.Kill(-process.Process.Pid, syscall.SIGKILL)
+	}
+	process.WaitDelay = waitAfterKill
 	process.Dir = command.Dir
 	if command.Env != nil {
 		process.Env = command.Env

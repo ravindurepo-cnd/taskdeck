@@ -23,3 +23,16 @@ func TestExecTimesOut(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestExecTimeoutAlsoStopsHelpersHoldingTheOutput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	_, err := Exec{}.Run(ctx, Command{Name: "sh", Arguments: []string{"-c", "sleep 30 & sleep 30"}})
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Errorf("err = %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Errorf("Run waited %v for a helper that held the output open", elapsed)
+	}
+}
