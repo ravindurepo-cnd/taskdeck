@@ -87,7 +87,7 @@ func TestWriteBriefRunsClaude(t *testing.T) {
 		t.Errorf("command = %q in %s", command.Arguments, command.Dir)
 	}
 	for _, expected := range []string{
-		"Write a brief of at most 12 lines", "Goal: old brief", "12/05/26 00:29 waiting on review",
+		"Write a brief for this task in two parts", "Goal: old brief", "12/05/26 00:29 waiting on review",
 		"user: prompt", "assistant: answer", "Task: Retry logic (code)",
 	} {
 		if !strings.Contains(command.Stdin, expected) {

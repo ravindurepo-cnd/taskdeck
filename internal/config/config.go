@@ -14,9 +14,22 @@ import (
 	"taskdeck/internal/timeutil"
 )
 
-// DefaultBriefPrompt is the starting text of prompts/brief.md.
-const DefaultBriefPrompt = "Write a brief of at most 12 lines: Goal, Done, Next action, " +
-	"Open questions, Key files. No preamble.\n"
+// DefaultBriefPrompt is the starting text of prompts/brief.md. Its first paragraph is the
+// task card's Summary; the rest is the handoff a fresh agent gets.
+const DefaultBriefPrompt = `Write a brief for this task in two parts, with no preamble.
+
+First, one paragraph that starts with "About:" and says in plain words, in at most two short
+lines, what the task is about: the problem, who it affects, and the ticket if there is one.
+No history, file paths or status.
+
+Then exactly one empty line, then the handoff for an agent picking the task up, one line each:
+Done: what is finished.
+Next action: the single next step.
+Open questions: what is still undecided, or "none".
+Key files: the files that matter.
+
+At most 12 lines in all.
+`
 
 // DefaultInvestigatePrompt is the starting text of prompts/investigate.md; {{ticket}} is
 // replaced with the pasted ticket text.
@@ -35,8 +48,8 @@ to-do list. Reply with one JSON object and nothing else:
 
 - status: where things stand, one short concrete sentence (name the PR, CI run, file), at most
   100 characters, no filler.
-- next_action: what the user should do next, starting with a verb, at most 80 characters, or ""
-  when there is nothing for them to do.
+- next_action: what the user should do next, as one short sentence starting with a verb, at
+  most 80 characters, or "" when there is nothing for them to do.
 - whose_move: "me" when the agent is waiting for the user to do, decide or answer something;
   "others" when the work is waiting on someone or something else (CI, a reviewer, a deploy);
   "agent" when the agent says it is still working.

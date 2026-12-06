@@ -157,7 +157,7 @@ func TestViewShowsHeaderGroupsCardAndBroken(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(brokenFolder, "task.json"), []byte("{"), 0o644)
 	view := plainView(openModel(application))
 	for _, expected := range []string{
-		"◆ taskdeck", "0 need you", "+ New task", "⌕ Search", "IN PROGRESS · 1", "▌ REVIEW  PR 42 comments",
+		"◆ taskdeck", "0 need you", "+ New task", "⌕ Search", "IN PROGRESS · 1", "▌1 REVIEW  PR 42 comments",
 		"In progress · updated", "✎ Update", "⚑ Needs me", "⏸ Park", "✓ Done", "BROKEN · 1",
 		"! 20261101-101010.000: task.json unreadable", "⏎ open",
 	} {
@@ -175,7 +175,7 @@ func TestNarrowTerminalStacksCardUnderList(t *testing.T) {
 	lines := strings.Split(plainView(model), "\n")
 	rowLine, cardLine := -1, -1
 	for index, line := range lines {
-		if strings.Contains(line, "▌ REVIEW") {
+		if strings.Contains(line, "▌1 REVIEW") {
 			rowLine = index
 		}
 		if strings.Contains(line, "In progress · updated") {
@@ -261,7 +261,7 @@ func TestNewTaskDialogWithKeys(t *testing.T) {
 	if len(tasks) != 1 || tasks[0].Kind != store.KindOther || tasks[0].NextAction != "send before 17:00" {
 		t.Fatalf("tasks = %+v", tasks)
 	}
-	if !strings.Contains(plainView(model), "▌ OTHER   Send update to Priya") {
+	if !strings.Contains(plainView(model), "▌1 OTHER   Send update to Priya") {
 		t.Errorf("new task not selected:\n%s", plainView(model))
 	}
 }
@@ -433,4 +433,41 @@ func TestQuickChoiceWaitsFifteenMinutes(t *testing.T) {
 		t.Errorf("updated = %+v", updated)
 	}
 	_ = model
+}
+
+func TestNumberKeysPickRowsFromTheTop(t *testing.T) {
+	application, _ := newTestApplication(t, false)
+	for _, title := range []string{"First", "Second", "Third"} {
+		addTask(t, application, title, store.KindOther)
+	}
+	model := openModel(application)
+	model = press(t, model, key("2"))
+	if model.cursor != 1 || model.selectedID != model.rows[1].Task.ID {
+		t.Errorf("2 picked row %d", model.cursor)
+	}
+	model = press(t, model, key("9"))
+	if model.cursor != 1 {
+		t.Errorf("9 with three rows moved the cursor to %d", model.cursor)
+	}
+	model = press(t, model, key("1"))
+	view := plainView(model)
+	if model.cursor != 0 || !strings.Contains(view, "▌1 OTHER") || !strings.Contains(view, " 2 OTHER") ||
+		!strings.Contains(view, " 3 OTHER") || !strings.Contains(view, "1-9 pick") {
+		t.Errorf("cursor %d, view:\n%s", model.cursor, view)
+	}
+}
+
+func TestSummaryShowsOnlyTheAboutParagraph(t *testing.T) {
+	application, _ := newTestApplication(t, false)
+	task := addTask(t, application, "Delivery days", store.KindOther)
+	brief := "**About:** Delivery days sync drops days for Midwest Imports customers (PSUP-2380).\n\n" +
+		"**Done:** rewrote the writers and added tests.\nNext action: open the PR.\n"
+	if err := os.WriteFile(application.Store.BriefPath(task.ID), []byte(brief), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	view := plainView(openModel(application))
+	if !strings.Contains(view, "Delivery days sync drops days for Midwest") || strings.Contains(view, "About:") ||
+		strings.Contains(view, "rewrote the writers") {
+		t.Errorf("view:\n%s", view)
+	}
 }

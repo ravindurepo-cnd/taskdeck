@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -147,7 +148,7 @@ func (model Model) renderList(width, height int) string {
 			if isSelected {
 				selectedLine = len(lines)
 			}
-			row := model.renderRow(ranked, width, titleWidth, isSelected)
+			row := model.renderRow(ranked, rowIndex, width, titleWidth, isSelected)
 			lines = append(lines, model.zones.Mark("row:"+ranked.Task.ID, row))
 			rowIndex++
 		}
@@ -176,9 +177,9 @@ func (model Model) titleColumnWidth(listWidth int) int {
 	return max(14, min(longest, listWidth*2/5))
 }
 
-// renderRow is one task: selection bar, kind, title, a muted hint of what is next, and the
-// coloured reason it sits in its group.
-func (model Model) renderRow(ranked store.RankedTask, width, titleWidth int, selected bool) string {
+// renderRow is one task: selection bar, its number key (1-9), kind, title, a muted hint of
+// what is next, and the coloured reason it sits in its group.
+func (model Model) renderRow(ranked store.RankedTask, rowIndex, width, titleWidth int, selected bool) string {
 	var background lipgloss.TerminalColor
 	if selected {
 		background = colorSelected
@@ -189,10 +190,15 @@ func (model Model) renderRow(ranked store.RankedTask, width, titleWidth int, sel
 		}
 		return style.Render(text)
 	}
-	marker := paint(lipgloss.NewStyle(), "  ")
+	marker := paint(lipgloss.NewStyle(), " ")
 	if selected {
-		marker = paint(styleAccent.Bold(true), "▌ ")
+		marker = paint(styleAccent.Bold(true), "▌")
 	}
+	number := " "
+	if rowIndex < 9 {
+		number = strconv.Itoa(rowIndex + 1)
+	}
+	marker += paint(styleMuted, number) + paint(lipgloss.NewStyle(), " ")
 	reasonText := paint(lipgloss.NewStyle().Foreground(reasonColor(ranked)), ranked.Reason+" ")
 	if note := model.board.Notes[ranked.Task.ID]; note != "" {
 		reasonText = paint(lipgloss.NewStyle().Foreground(colorAttention), "⚠ ") + reasonText
@@ -290,12 +296,17 @@ func (model Model) cardSections(ranked store.RankedTask, innerWidth int) []strin
 // summaryLines is how much of the brief the card shows.
 const summaryLines = 6
 
-// renderSummary shows the start of the task's brief, its rolling summary, without markdown.
+// renderSummary shows the first paragraph of the task's brief (its "About:" part, label
+// removed, without markdown): what the task is about, not the handoff that follows it.
 func (model Model) renderSummary(task store.Task, innerWidth int) string {
 	brief := model.application.BriefText(task.ID)
 	var lines []string
 	for _, line := range strings.Split(brief, "\n") {
 		cleaned := strings.TrimSpace(strings.NewReplacer("**", "", "__", "", "`", "").Replace(line))
+		if cleaned == "" && len(lines) > 0 {
+			break
+		}
+		cleaned = strings.TrimSpace(strings.TrimPrefix(cleaned, "About:"))
 		if cleaned == "" || strings.HasPrefix(cleaned, "Goal: "+task.Title) {
 			continue
 		}
@@ -410,7 +421,7 @@ func (model Model) renderFooter(width int) string {
 		}
 		return " " + truncateText(style.Render(icon+oneLine(model.message)), width-2)
 	}
-	hints := [][2]string{{"↑↓", "move"}, {"⏎", "open"}, {"u", "update"}, {"e", "details"}, {"p", "park"},
+	hints := [][2]string{{"↑↓", "move"}, {"1-9", "pick"}, {"⏎", "open"}, {"u", "update"}, {"e", "details"}, {"p", "park"},
 		{"d", "done"}, {"n", "needs me"}, {"a", "new"}, {"i", "import"}, {"c", "ask"}, {"/", "search"}, {"q", "leave"}}
 	switch {
 	case model.form != nil && model.form.kind == formLinkChat:

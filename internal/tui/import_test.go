@@ -80,7 +80,7 @@ func TestImportPicksAWorktreeWithKeys(t *testing.T) {
 	if names := titles(application); len(names) != 1 || names[0] != "beta feature" {
 		t.Errorf("tasks = %v", names)
 	}
-	if view := plainView(model); !strings.Contains(view, "imported beta feature") || !strings.Contains(view, "▌ CODE    beta feature") {
+	if view := plainView(model); !strings.Contains(view, "imported beta feature") || !strings.Contains(view, "▌1 CODE    beta feature") {
 		t.Errorf("view:\n%s", view)
 	}
 }

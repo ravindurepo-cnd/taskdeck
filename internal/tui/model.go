@@ -206,6 +206,10 @@ func (model Model) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		model.moveCursor(1)
 	case "k", "up":
 		model.moveCursor(-1)
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		if position, _ := strconv.Atoi(key.String()); position <= len(model.rows) {
+			model.moveCursorTo(position - 1)
+		}
 	case "g", "home":
 		model.moveCursorTo(0)
 	case "G", "end":
