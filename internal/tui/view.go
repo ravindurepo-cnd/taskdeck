@@ -18,15 +18,30 @@ const wideLayoutWidth = 100
 const cardLabelWidth = 9
 
 // View renders the screen; while a dialog is open the home screen is dimmed behind it.
+//
+// The screen never exceeds the terminal: bubbletea would scroll a taller frame and leave
+// stale lines behind. It is also laid out one column narrower than the terminal, so a symbol
+// the terminal draws a column wider than expected cannot wrap a line.
 func (model Model) View() string {
-	header := model.renderHeader(model.width)
-	footer := model.renderFooter(model.width)
-	bodyHeight := max(4, model.height-lipgloss.Height(header)-lipgloss.Height(footer))
-	screen := lipgloss.JoinVertical(lipgloss.Left, header, model.renderBody(model.width, bodyHeight), footer)
+	width := max(20, model.width-1)
+	header := model.renderHeader(width)
+	footer := model.renderFooter(width)
+	bodyHeight := max(1, model.height-lipgloss.Height(header)-lipgloss.Height(footer))
+	body := lipgloss.NewStyle().MaxHeight(bodyHeight).Render(model.renderBody(width, bodyHeight))
+	screen := lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
 	if model.form != nil {
-		screen = overlayCentered(screen, model.form.render(model.width, model.zones.Mark), model.width)
+		screen = overlayCentered(screen, model.form.render(width, model.zones.Mark), width)
 	}
-	return model.zones.Scan(screen)
+	return model.zones.Scan(fitToHeight(screen, model.height))
+}
+
+// fitToHeight keeps the first height lines of a screen.
+func fitToHeight(screen string, height int) string {
+	lines := strings.Split(screen, "\n")
+	if height > 0 && len(lines) > height {
+		lines = lines[:height]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // renderHeader is the brand, either the group counts or the search box, and the New task
@@ -246,13 +261,14 @@ func (model Model) renderCard(width, height int) string {
 		return ""
 	}
 	innerWidth := width - 6
-	sections := model.cardSections(ranked, innerWidth)
-	card := renderCardFrame(sections, width)
-	for lipgloss.Height(card) > height && len(sections) > 3 {
-		sections = append(sections[:len(sections)-2], sections[len(sections)-1])
-		card = renderCardFrame(sections, width)
+	var card string
+	for level := cardFull; level <= cardSmallest; level++ {
+		card = renderCardFrame(model.cardSections(ranked, innerWidth, level), width)
+		if lipgloss.Height(card) <= height {
+			return card
+		}
 	}
-	return card
+	return lipgloss.NewStyle().MaxHeight(height).Render(card)
 }
 
 func renderCardFrame(sections []string, width int) string {
@@ -262,19 +278,25 @@ func renderCardFrame(sections []string, width int) string {
 
 // cardSections are the card's blocks in priority order; the last is always the buttons,
 // and the ones before it are dropped first when the card does not fit.
-func (model Model) cardSections(ranked store.RankedTask, innerWidth int) []string {
+func (model Model) cardSections(ranked store.RankedTask, innerWidth int, level cardLevel) []string {
 	task := ranked.Task
+	fieldValue := func(value string) string {
+		if level >= cardOneLineFields {
+			return truncateText(oneLine(value), innerWidth-cardLabelWidth)
+		}
+		return value
+	}
 	kind := renderKindTag(task.Kind, nil)
 	title := styleTitle.Render(truncateText(oneLine(task.Title), innerWidth-lipgloss.Width(kind)-1))
 	headline := lipgloss.JoinHorizontal(lipgloss.Top, title,
 		strings.Repeat(" ", max(1, innerWidth-lipgloss.Width(title)-lipgloss.Width(kind))), kind)
 	why := lipgloss.NewStyle().Foreground(reasonColor(ranked)).Render(whyText(ranked))
 	details := []string{
-		cardField("Status", valueOrDash(task.StatusLine), innerWidth),
-		cardField("Next", valueOrDash(task.NextAction), innerWidth),
+		cardField("Status", fieldValue(valueOrDash(task.StatusLine)), innerWidth),
+		cardField("Next", fieldValue(valueOrDash(task.NextAction)), innerWidth),
 		cardField("Due", formatDue(task)+styleMuted.Render("   Priority ")+styleText.Render(priorityName(task.Priority)), innerWidth),
 	}
-	if task.Worktree != nil {
+	if task.Worktree != nil && level < cardOneLineFields {
 		details = append(details, cardField("Where",
 			truncatePathFromLeft(tildePath(*task.Worktree), innerWidth-cardLabelWidth), innerWidth))
 	}
@@ -282,16 +304,33 @@ func (model Model) cardSections(ranked store.RankedTask, innerWidth int) []strin
 		details = append(details, lipgloss.NewStyle().Foreground(colorAttention).Render("⚠ "+note))
 	}
 	sections := []string{headline + "\n" + why, strings.Join(details, "\n")}
-	if summary := model.renderSummary(task, innerWidth); summary != "" {
+	if summary := model.renderSummary(task, innerWidth); summary != "" && level < cardNoSummary {
 		sections = append(sections, summary)
 	}
-	if recent := model.renderRecent(innerWidth); recent != "" && task.ID == model.selectedID {
+	if recent := model.renderRecent(innerWidth); recent != "" && task.ID == model.selectedID && level < cardNoRecent {
 		sections = append(sections, recent)
 	}
 	main, more := model.cardButtons(task)
-	return append(sections, lipgloss.JoinVertical(lipgloss.Left,
-		flowButtons(main, innerWidth), flowButtons(more, innerWidth)))
+	buttons := lipgloss.JoinVertical(lipgloss.Left, flowButtons(main, innerWidth), flowButtons(more, innerWidth))
+	if level >= cardOneButtonRow {
+		buttons = flowButtons(main, innerWidth)
+	}
+	return append(sections, buttons)
 }
+
+// cardLevel is how much a card gives up to fit: first Recent, then Summary, then Status and
+// Next shrink to one line (and Where goes), then the second row of buttons (their keys still
+// work).
+type cardLevel int
+
+const (
+	cardFull cardLevel = iota
+	cardNoRecent
+	cardNoSummary
+	cardOneLineFields
+	cardOneButtonRow
+	cardSmallest = cardOneButtonRow
+)
 
 // summaryLines is how much of the brief the card shows.
 const summaryLines = 6
