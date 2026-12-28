@@ -78,7 +78,6 @@ func (server *fakeTmuxServer) respond(command runner.Command) (string, error) {
 		return windowID + "\n", nil
 	case "set-option":
 		if len(arguments) == 5 && arguments[3] == "@taskdeck_id" {
-			server.windows[arguments[4]] = arguments[2]
 			server.taggedWindow(arguments[2]).taskID = arguments[4]
 		}
 		if len(arguments) == 5 && arguments[3] == "@taskdeck_chat" {
