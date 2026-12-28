@@ -15,6 +15,7 @@ import (
 
 	"taskdeck/internal/claude"
 	"taskdeck/internal/config"
+	"taskdeck/internal/orca"
 	"taskdeck/internal/runner"
 	"taskdeck/internal/store"
 	"taskdeck/internal/tmux"
@@ -31,6 +32,7 @@ type App struct {
 	ClaudeProjectsRoot string
 	Runner             runner.Runner
 	Tmux               tmux.Client
+	Orca               orca.Client
 	LookPath           func(file string) (string, error)
 	SpawnBrief         func(id string) error
 	Workspace          workspace.Workspace
@@ -74,6 +76,7 @@ func Open() (*App, error) {
 		summaries:          newSummaryCache(),
 	}
 	application.Notify = NotifyWithOsascript(application.Runner)
+	application.Orca = orca.Client{Runner: application.Runner, Path: DefaultOrcaPath}
 	application.Tmux = tmux.Client{
 		Runner:  application.Runner,
 		Socket:  settings.TmuxSession,

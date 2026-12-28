@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"taskdeck/internal/config"
+	"taskdeck/internal/orca"
 	"taskdeck/internal/runner/runnertest"
 	"taskdeck/internal/store"
 	"taskdeck/internal/tmux"
@@ -30,6 +31,7 @@ func newTestApp(t *testing.T) *App {
 		Runner:             fake,
 		Tmux: tmux.Client{Runner: fake, Socket: "taskdeck", Session: "taskdeck",
 			Inside: func() bool { return false }},
+		Orca:             orca.Client{Runner: fake, Path: "orca"},
 		PrepareWorkspace: func(context.Context) error { return nil },
 		LookPath:         func(file string) (string, error) { return "/usr/local/bin/" + file, nil },
 		SpawnBrief:       func(string) error { return nil },
