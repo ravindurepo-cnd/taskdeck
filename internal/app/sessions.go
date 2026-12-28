@@ -4,52 +4,57 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"taskdeck/internal/claude"
 	"taskdeck/internal/store"
 )
 
-// linkedSession is a linked session with its transcript, when the transcript exists.
+// linkedSession is a chat's current session with its transcript, when the transcript exists.
 type linkedSession struct {
 	link           store.SessionLink
+	chat           store.Chat
 	transcriptPath string
 	summary        claude.Summary
 	hasTranscript  bool
 }
 
-// LinkNewSessions links every chat whose agent worked inside the task's worktree, wherever its
-// transcript is stored: started there, started in a parent folder and moved in, or started
-// by hand or by /clear. Only worktrees are matched: a repo is shared by many tasks, so a
-// chat there cannot be told apart (Link chat covers those).
+// LinkNewSessions files sessions started in the task's folders under its chats (see
+// discoverChats) and returns how many it found.
 func (app *App) LinkNewSessions(task store.Task) int {
-	if task.Worktree == nil || *task.Worktree == "" {
+	chats, err := app.loadChats(task.ID)
+	if err != nil {
 		return 0
 	}
-	links, _ := app.Store.Sessions(task.ID)
-	known := map[string]bool{}
-	for _, link := range links {
-		known[link.SessionID] = true
+	updated, placed := app.discoverChats(task, chats)
+	if placed == 0 || app.Store.SaveChats(task.ID, updated) != nil {
+		return 0
 	}
-	linked := 0
-	for _, chat := range app.refreshedChatIndex().ChatsRecording(*task.Worktree) {
-		if known[chat.SessionID] {
-			continue
-		}
-		if app.linkChat(task.ID, chat, "worktree") == nil {
-			linked++
-		}
-	}
-	return linked
+	return placed
 }
 
-// linkChat records a chat on a task; Worktree is where claude --resume must run for it.
-func (app *App) linkChat(taskID string, chat claude.ChatInfo, foundBy string) error {
-	link := store.SessionLink{SessionID: chat.SessionID, Created: app.Now(), Worktree: chat.ResumeDir}
-	if err := app.Store.LinkSession(taskID, link); err != nil {
+// linkChat files a chat the person picked under the task: as its main chat when it has none,
+// otherwise as a sub-chat. A chat it already has is left as it is.
+func (app *App) linkChat(taskID string, info claude.ChatInfo, foundBy string) error {
+	chats, err := app.loadChats(taskID)
+	if err != nil {
 		return err
 	}
-	app.logEvent(taskID, "link_session", map[string]any{"session_id": chat.SessionID, "found": foundBy})
+	for _, chat := range chats {
+		if chat.SessionID == info.SessionID {
+			return nil
+		}
+	}
+	chat := store.Chat{Name: valueOr(info.Title, "chat "+shortSessionID(info.SessionID)), SessionID: info.SessionID,
+		Directory: info.ResumeDir, Surface: store.SurfaceTmux, State: store.ChatIdle,
+		LastActivity: info.ModTime.In(app.Now().Location())}
+	if main, ok := store.MainChat(chats); ok {
+		chat.ParentChat, chat.Surface = main.ID, main.Surface
+	}
+	added, err := app.addChat(taskID, chat)
+	if err != nil {
+		return err
+	}
+	app.logEvent(taskID, "link_session", map[string]any{"session_id": info.SessionID, "chat": added.ID, "found": foundBy})
 	return nil
 }
 
@@ -61,32 +66,29 @@ func (app *App) refreshedChatIndex() *claude.ChatIndex {
 	return app.chatIndex
 }
 
-// currentSession is the chat the user picked for the task, when it is still linked, and
-// otherwise the linked session whose transcript changed most recently (sessions without a
-// transcript count by when they were linked).
+// currentSession is the session of the task's main chat, or of its most recently active live
+// chat when it has no main chat.
 func (app *App) currentSession(task store.Task) (linkedSession, bool) {
-	links, err := app.Store.Sessions(task.ID)
-	if err != nil || len(links) == 0 {
+	chats, err := app.loadChats(task.ID)
+	if err != nil {
 		return linkedSession{}, false
 	}
-	for _, link := range links {
-		if task.ChatSession != "" && link.SessionID == task.ChatSession {
-			return app.describeSession(task, link), true
+	live := store.LiveChats(chats)
+	if len(live) == 0 {
+		return linkedSession{}, false
+	}
+	chosen, found := store.MainChat(live)
+	if !found {
+		chosen = live[0]
+		for _, chat := range live[1:] {
+			if chat.LastActivity.After(chosen.LastActivity) {
+				chosen = chat
+			}
 		}
 	}
-	var best linkedSession
-	var bestTime time.Time
-	for _, link := range links {
-		candidate := app.describeSession(task, link)
-		candidateTime := link.Created
-		if candidate.hasTranscript {
-			candidateTime = candidate.summary.ModTime
-		}
-		if bestTime.IsZero() || !candidateTime.Before(bestTime) {
-			best, bestTime = candidate, candidateTime
-		}
-	}
-	return best, true
+	session := app.describeSession(task, linkFromChat(chosen))
+	session.chat = chosen
+	return session, true
 }
 
 func (app *App) describeSession(task store.Task, link store.SessionLink) linkedSession {
@@ -112,14 +114,6 @@ func sessionDir(task store.Task, link store.SessionLink) string {
 		return link.Worktree
 	}
 	return task.WorkDir()
-}
-
-// isResumable applies the resume thresholds: a short, recent transcript is resumed as is,
-// anything longer or older starts fresh from the brief.
-func (app *App) isResumable(session linkedSession) bool {
-	return session.hasTranscript &&
-		session.summary.Messages < app.Config.ResumeMaxMessages &&
-		app.Now().Sub(session.summary.ModTime) < app.Config.ResumeMaxAgeDuration()
 }
 
 // seedPrompt starts a new session from the brief, pointing at the old transcript in case

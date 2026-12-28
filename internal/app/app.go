@@ -115,19 +115,25 @@ type Board struct {
 	AssistantOpen bool
 }
 
-// LoadBoard reads and ranks every open task and runs the startup checks: missing tools and
-// a bad config.json go on the BROKEN line, and sessions without a transcript become a note
-// on their task's row.
+// LoadBoard reads and ranks every open task by its own state and its chats, and runs the
+// startup checks: missing tools and a bad config.json go on the BROKEN line; an unreadable
+// chats.json and chats without a transcript become a note on their task's row.
 func (app *App) LoadBoard() (Board, error) {
 	tasks, broken, err := app.Store.List()
 	if err != nil {
 		return Board{}, err
 	}
-	board := Board{
-		Sections: store.Rank(tasks, app.Now(), app.Config.StaleAfter()),
-		Broken:   broken,
-		Notes:    map[string]string{},
+	board := Board{Broken: broken, Notes: map[string]string{}}
+	chats := map[string][]store.Chat{}
+	for _, task := range tasks {
+		taskChats, err := app.loadChats(task.ID)
+		if err != nil {
+			board.Notes[task.ID] = err.Error()
+			continue
+		}
+		chats[task.ID] = taskChats
 	}
+	board.Sections = store.RankWithChats(tasks, chats, app.Now(), app.Config.StaleAfter())
 	if missing := app.missingTools(); len(missing) > 0 {
 		board.Problems = append(board.Problems, "missing on PATH: "+strings.Join(missing, ", "))
 	}
@@ -135,6 +141,9 @@ func (app *App) LoadBoard() (Board, error) {
 		board.Problems = append(board.Problems, app.ConfigProblem+" (using defaults)")
 	}
 	for _, task := range tasks {
+		if _, unreadable := board.Notes[task.ID]; unreadable {
+			continue
+		}
 		if missing := app.sessionsWithoutTranscript(task); len(missing) > 0 {
 			board.Notes[task.ID] = TranscriptNote(missing)
 		}

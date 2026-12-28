@@ -46,9 +46,9 @@ func TestLinkChatToTaskReadsItStraightAway(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	links, _ := application.Store.Sessions(task.ID)
-	if len(links) != 1 || links[0].Worktree != "/orca/S-W-route-522" {
-		t.Errorf("links = %+v", links)
+	if chats := chatsOf(t, application, task.ID); len(chats) != 1 || chats[0].Directory != "/orca/S-W-route-522" ||
+		chats[0].SessionID != "orca-chat" || !chats[0].Main {
+		t.Errorf("chats = %+v", chats)
 	}
 	if linked.StatusLine != "CircleCI is ready. Release the hold?" {
 		t.Errorf("status = %q", linked.StatusLine)
@@ -94,8 +94,8 @@ func TestOpenChatResumesThePickedChatEvenWhenLong(t *testing.T) {
 	if !strings.HasSuffix(window.String(), "--resume older") || valueAfter(window.Arguments, "-c") != worktree {
 		t.Errorf("window = %s", window.String())
 	}
-	if picked := loadTask(t, application, task.ID); picked.ChatSession != "older" {
-		t.Errorf("chat_session = %q", picked.ChatSession)
+	if main := mainChatOf(t, application, task.ID); main.SessionID != "older" {
+		t.Errorf("main chat = %+v", main)
 	}
 	choices, _ := application.ChatsForTask(task.ID)
 	if len(choices) < 2 || !choices[0].Linked || choices[0].Chat.SessionID != "newer" || choices[0].Current ||
@@ -122,8 +122,9 @@ func TestOpenChatSwitchesTheChatInAnOpenWindow(t *testing.T) {
 	for _, agentWorking := range []bool{false, true} {
 		application, task, _ := pickFixture(t)
 		if agentWorking {
-			task.AgentState = store.AgentWorking
-			_ = application.Store.Save(task)
+			main := mainChatOf(t, application, task.ID)
+			main.State = store.ChatWorking
+			_ = application.saveChat(task.ID, main)
 		}
 		server := newFakeTmuxServer()
 		server.sessionExists = true
@@ -137,12 +138,12 @@ func TestOpenChatSwitchesTheChatInAnOpenWindow(t *testing.T) {
 			}
 			return server.respond(command)
 		}
-		_, err := application.OpenChat(context.Background(), task.ID, "older")
+		_, err := application.OpenChat(context.Background(), task.ID, "newer")
 		respawn, respawned := fakeRunnerOf(application).Find("tmux -L taskdeck respawn-pane -k -t @5")
 		switch {
 		case agentWorking && (err == nil || respawned):
 			t.Errorf("a working agent's window was replaced (err = %v)", err)
-		case !agentWorking && (err != nil || !strings.HasSuffix(respawn.String(), "--resume older")):
+		case !agentWorking && (err != nil || !strings.HasSuffix(respawn.String(), "--resume newer")):
 			t.Errorf("idle window not switched: err = %v, %s", err, respawn.String())
 		}
 	}

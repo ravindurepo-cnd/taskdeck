@@ -128,13 +128,14 @@ func TestAgentMidTurnCountsAsWorking(t *testing.T) {
 		t.Fatal(err)
 	}
 	updated := loadTask(t, application, task.ID)
-	if group, reason := store.Classify(*updated, testNow, 24*time.Hour); updated.AgentState != store.AgentWorking ||
+	chats := chatsOf(t, application, task.ID)
+	if group, reason, _ := store.ClassifyWithChats(*updated, chats, testNow, 24*time.Hour); chats[0].State != store.ChatWorking ||
 		group != store.GroupInProgress || reason != "agent working" {
-		t.Errorf("state = %q, group = %s, reason = %q", updated.AgentState, group.Title(), reason)
+		t.Errorf("state = %q, group = %s, reason = %q", chats[0].State, group.Title(), reason)
 	}
 	application.Now = func() time.Time { return testNow.Add(30 * time.Minute) }
 	_, _ = application.Sync()
-	if quiet := loadTask(t, application, task.ID); quiet.AgentState != store.AgentIdle {
-		t.Errorf("a chat quiet for 30 minutes still counts as working: %q", quiet.AgentState)
+	if quiet := chatsOf(t, application, task.ID)[0]; quiet.State != store.ChatIdle {
+		t.Errorf("a chat quiet for 30 minutes still counts as working: %q", quiet.State)
 	}
 }

@@ -89,8 +89,8 @@ func NeedsYouText(board Board) string {
 // whose wake time has passed. Keys name the exact turn or wake time, so each is sent once.
 func (app *App) pendingNotifications(result SyncResult, board Board) []Notification {
 	var notifications []Notification
-	for _, task := range result.NowWaiting {
-		notifications = append(notifications, waitingNotification(task))
+	for _, turn := range result.NowWaiting {
+		notifications = append(notifications, app.waitingNotification(turn))
 	}
 	now := app.Now()
 	for _, section := range board.Sections {

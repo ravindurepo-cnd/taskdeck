@@ -186,9 +186,9 @@ func (app *App) hasClaudeUnder(ctx context.Context, pid int) bool {
 	return false
 }
 
-// planWindow decides what a new task window runs: a shell when no session is linked,
-// claude --resume for a short and recent session, and otherwise a new session seeded with
-// the brief.
+// planWindow decides what a new task window runs: a shell for a task with no folder, claude
+// --resume for the current chat whenever its transcript exists (however long or old it is),
+// and otherwise a new session seeded with the brief.
 func (app *App) planWindow(task store.Task) windowPlan {
 	session, found := app.currentSession(task)
 	if !found {
@@ -197,8 +197,7 @@ func (app *App) planWindow(task store.Task) windowPlan {
 		}
 		return windowPlan{dir: app.workDirOrHome(task), description: "shell"}
 	}
-	isPicked := task.ChatSession != "" && task.ChatSession == session.link.SessionID && session.hasTranscript
-	if isPicked || app.isResumable(session) {
+	if session.hasTranscript {
 		dir := sessionDir(task, session.link)
 		if dir == "" {
 			dir = app.workDirOrHome(task)
@@ -238,12 +237,28 @@ func (app *App) openTaskWindow(ctx context.Context, task store.Task, dir string,
 	})
 }
 
-// linkStartedSession records a session taskdeck has just started in dir.
+// linkStartedSession records a session taskdeck has just started in dir: it continues the
+// task's main chat when there is one, and becomes the main chat otherwise.
 func (app *App) linkStartedSession(taskID, sessionID, dir string) {
-	link := store.SessionLink{SessionID: sessionID, Created: app.Now(), Worktree: dir}
-	if app.Store.LinkSession(taskID, link) == nil {
-		app.logEvent(taskID, "link_session", map[string]any{"session_id": sessionID,
-			"found": "started"})
+	chats, err := app.loadChats(taskID)
+	if err != nil {
+		return
+	}
+	for index := range chats {
+		if chats[index].Main && !chats[index].Retired {
+			chats[index].PreviousSessions = append(chats[index].PreviousSessions, chats[index].SessionID)
+			chats[index].SessionID, chats[index].Directory = sessionID, dir
+			if app.Store.SaveChats(taskID, chats) == nil {
+				app.logEvent(taskID, "link_session", map[string]any{"session_id": sessionID, "chat": chats[index].ID,
+					"found": "started"})
+			}
+			return
+		}
+	}
+	added, err := app.addChat(taskID, store.Chat{SessionID: sessionID, Directory: dir, Surface: store.SurfaceTmux,
+		State: store.ChatIdle, LastActivity: app.Now()})
+	if err == nil {
+		app.logEvent(taskID, "link_session", map[string]any{"session_id": sessionID, "chat": added.ID, "found": "started"})
 	}
 }
 

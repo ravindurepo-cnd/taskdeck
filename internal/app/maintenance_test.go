@@ -49,12 +49,12 @@ func TestSyncTakesNewerAgentActivity(t *testing.T) {
 		claudetest.UserPrompt("fix it", activity.Add(-time.Minute)),
 		claudetest.AgentText("Fixed.\nShould I also add jitter?", activity, "end_turn"))
 	result, err := application.Sync()
-	if err != nil || result.Changed != 1 || len(result.NowWaiting) != 1 {
+	if err != nil || result.Changed != 1 || len(result.FinishedTurns) != 1 {
 		t.Fatalf("result = %+v, err = %v", result, err)
 	}
-	synced := loadTask(t, application, task.ID)
-	if synced.StatusLine != "Should I also add jitter?" || !synced.NeedsMe ||
-		!synced.LastTouched.Equal(activity) {
+	synced := mainChatOf(t, application, task.ID)
+	if synced.StatusLine != "Should I also add jitter?" || synced.State != store.ChatDone ||
+		!synced.LastActivity.Equal(activity) {
 		t.Errorf("synced = %+v", synced)
 	}
 	if result, _ := application.Sync(); result.Changed != 0 {
@@ -65,8 +65,9 @@ func TestSyncTakesNewerAgentActivity(t *testing.T) {
 func TestSyncAgentWorkingClearsNeedsMe(t *testing.T) {
 	application := newTestApp(t)
 	task, worktree := codeTaskWithSession(t, application, "session-1")
-	task.NeedsMe = true
-	_ = application.Store.Save(task)
+	main := mainChatOf(t, application, task.ID)
+	main.NeedsMe = true
+	_ = application.saveChat(task.ID, main)
 	claudetest.Write(t, application.ClaudeProjectsRoot, worktree, "session-1",
 		claudetest.UserPrompt("yes, add jitter", testNow.Add(-time.Minute)),
 		claudetest.AgentText("Adding jitter now.", testNow.Add(-30*time.Second), "tool_use"),
@@ -74,8 +75,8 @@ func TestSyncAgentWorkingClearsNeedsMe(t *testing.T) {
 	if _, err := application.Sync(); err != nil {
 		t.Fatal(err)
 	}
-	synced := loadTask(t, application, task.ID)
-	if synced.NeedsMe || synced.StatusLine != "Adding jitter now." {
+	synced := mainChatOf(t, application, task.ID)
+	if synced.NeedsMe || synced.StatusLine != "Adding jitter now." || synced.State != store.ChatWorking {
 		t.Errorf("synced = %+v", synced)
 	}
 }

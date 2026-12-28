@@ -60,9 +60,9 @@ func TestAddCodeTaskLinksItsSession(t *testing.T) {
 	}
 	window, _ := fakeRunnerOf(application).Find("tmux -L taskdeck new-session")
 	sessionID := window.Arguments[len(window.Arguments)-1]
-	links, _ := application.Store.Sessions(result.Task.ID)
-	if len(links) != 1 || links[0].SessionID != sessionID || links[0].Worktree != *result.Task.Worktree {
-		t.Errorf("links = %+v, window session = %s", links, sessionID)
+	chats := chatsOf(t, application, result.Task.ID)
+	if len(chats) != 1 || chats[0].SessionID != sessionID || chats[0].Directory != *result.Task.Worktree || !chats[0].Main {
+		t.Errorf("chats = %+v, window session = %s", chats, sessionID)
 	}
 }
 
@@ -83,46 +83,17 @@ func TestResumeShortRecentSessionWithClaudeResume(t *testing.T) {
 	}
 }
 
-func TestResumeLongSessionStartsFreshFromBrief(t *testing.T) {
-	application := newTestApp(t)
-	application.Config.ResumeMaxMessages = 2
-	task, worktree := codeTaskWithSession(t, application, "session-1")
-	if err := os.WriteFile(application.Store.BriefPath(task.ID), []byte("Goal: stop double retries\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	transcript := claudetest.Write(t, application.ClaudeProjectsRoot, worktree, "session-1",
-		claudetest.UserPrompt("one", testNow.Add(-time.Hour)),
-		claudetest.AgentText("two", testNow.Add(-time.Hour), "end_turn"),
-		claudetest.UserPrompt("three", testNow.Add(-time.Hour)))
-	command := resumeWindowCommand(t, application, task.ID)
-	arguments := command.Arguments
-	prompt := arguments[len(arguments)-1]
-	newSessionID := arguments[len(arguments)-3]
-	if arguments[len(arguments)-4] != "--session-id" || arguments[len(arguments)-2] != "--" ||
-		!strings.Contains(prompt, "Goal: stop double retries") || !strings.Contains(prompt, transcript) {
-		t.Errorf("window arguments = %q", arguments)
-	}
-	links, _ := application.Store.Sessions(task.ID)
-	if len(links) != 2 || links[1].SessionID != newSessionID {
-		t.Errorf("new session not linked: %+v", links)
-	}
-	if !strings.Contains(eventNames(t, application, task.ID), "link_session") {
-		t.Errorf("events = %s", eventNames(t, application, task.ID))
-	}
-}
-
-func TestResumeOldSessionStartsFresh(t *testing.T) {
+func TestOpeningAnOldLongChatStillResumes(t *testing.T) {
 	application := newTestApp(t)
 	task, worktree := codeTaskWithSession(t, application, "session-1")
-	transcript := claudetest.Write(t, application.ClaudeProjectsRoot, worktree, "session-1",
-		claudetest.UserPrompt("one", testNow.Add(-100*time.Hour)))
-	staleTime := testNow.Add(-100 * time.Hour)
-	if err := os.Chtimes(transcript, staleTime, staleTime); err != nil {
-		t.Fatal(err)
+	var entries []claudetest.Entry
+	for turn := 0; turn < 300; turn++ {
+		entries = append(entries, claudetest.UserPrompt("again", testNow.Add(-240*time.Hour)))
 	}
+	ageTranscript(t, claudetest.Write(t, application.ClaudeProjectsRoot, worktree, "session-1", entries...))
 	command := resumeWindowCommand(t, application, task.ID)
-	if strings.Contains(command.String(), "--resume") {
-		t.Errorf("a 100h-old session was resumed: %s", command.String())
+	if !strings.HasSuffix(command.String(), "--resume session-1") || strings.Contains(command.String(), "--session-id") {
+		t.Errorf("an old, long chat was not resumed: %s", command.String())
 	}
 }
 
@@ -233,8 +204,8 @@ func TestCodeTaskWithoutAChatStartsClaudeNotAShell(t *testing.T) {
 		valueAfter(command.Arguments, "-c") != worktree {
 		t.Errorf("window = %s", command.String())
 	}
-	if links, _ := application.Store.Sessions(task.ID); len(links) != 1 {
-		t.Errorf("new chat not linked: %+v", links)
+	if chats := chatsOf(t, application, task.ID); len(chats) != 1 || !chats[0].Main {
+		t.Errorf("new chat not filed: %+v", chats)
 	}
 }
 
@@ -254,9 +225,9 @@ func TestChatsThatMovedIntoTheWorktreeAreLinkedAndResumedFromTheirFolder(t *test
 	if linked := application.LinkNewSessions(*task); linked != 1 {
 		t.Fatalf("linked %d chats", linked)
 	}
-	links, _ := application.Store.Sessions(task.ID)
-	if links[0].SessionID != "moved-chat" || links[0].Worktree != parent {
-		t.Errorf("link = %+v", links[0])
+	if chats := chatsOf(t, application, task.ID); len(chats) != 1 || chats[0].SessionID != "moved-chat" ||
+		chats[0].Directory != parent {
+		t.Errorf("chats = %+v", chats)
 	}
 	command := resumeWindowCommand(t, application, task.ID)
 	if !strings.HasSuffix(command.String(), "--resume moved-chat") || valueAfter(command.Arguments, "-c") != parent {

@@ -158,9 +158,10 @@ func (app *App) applyReading(taskID string, reading Reading, basedOn time.Time, 
 
 // summarizeTurnsInBackground reads each finished turn off the refresh path, applies it and
 // then alerts the user if it is their move. If the reading fails, the plain alert goes out.
-func (app *App) summarizeTurnsInBackground(ctx context.Context, finished []store.Task) {
-	for _, task := range finished {
-		key := task.ID + "@" + task.LastTouched.UTC().Format(time.RFC3339Nano)
+func (app *App) summarizeTurnsInBackground(ctx context.Context, finished []ChatTurn) {
+	for _, turn := range finished {
+		task := turn.Task
+		key := task.ID + "/" + turn.Chat.ID + "@" + turn.Chat.ReadingBasedOn.UTC().Format(time.RFC3339Nano)
 		app.summaryJobs.mutex.Lock()
 		if app.summaryJobs.inFlight == nil {
 			app.summaryJobs.inFlight = map[string]bool{}
@@ -172,14 +173,15 @@ func (app *App) summarizeTurnsInBackground(ctx context.Context, finished []store
 		app.summaryJobs.inFlight[key] = true
 		app.summaryJobs.mutex.Unlock()
 		app.summaryJobs.running.Add(1)
-		go func(task store.Task) {
+		go func(turn ChatTurn) {
 			defer app.summaryJobs.running.Done()
-			app.summarizeTurn(ctx, task)
-		}(task)
+			app.summarizeTurn(ctx, turn)
+		}(turn)
 	}
 }
 
-func (app *App) summarizeTurn(ctx context.Context, task store.Task) {
+func (app *App) summarizeTurn(ctx context.Context, turn ChatTurn) {
+	task := turn.Task
 	reading, err := app.ReadFinishedTurn(ctx, task)
 	if err == nil {
 		updated, applyErr := app.applyReading(task.ID, reading, task.LastTouched, "summary")
@@ -192,7 +194,8 @@ func (app *App) summarizeTurn(ctx context.Context, task store.Task) {
 		app.logEvent(task.ID, "summary_failed", map[string]any{"error": err.Error()})
 	}
 	if app.Config.NotificationsEnabled() && (err != nil || task.NeedsMe) {
-		app.sendNotifications(ctx, []Notification{waitingNotification(task)})
+		turn.Task = task
+		app.sendNotifications(ctx, []Notification{app.waitingNotification(turn)})
 	}
 }
 
@@ -215,14 +218,21 @@ func (app *App) WaitForSummaries() {
 	app.summaryJobs.running.Wait()
 }
 
-func waitingNotification(task store.Task) Notification {
-	body := task.NextAction
+// waitingNotification is the "your move" alert for a chat's finished turn; its key names the
+// chat and the turn, so each turn alerts once. The chat's name is added when its task has
+// several live chats.
+func (app *App) waitingNotification(turn ChatTurn) Notification {
+	body := valueOr(turn.Chat.NextAction, turn.Task.NextAction)
 	if body == "" {
-		body = valueOr(task.StatusLine, "The agent finished and is waiting for you.")
+		body = valueOr(valueOr(turn.Chat.StatusLine, turn.Task.StatusLine), "The agent finished and is waiting for you.")
+	}
+	subtitle := turn.Task.Title + ": your move"
+	if chats, err := app.Store.LoadChats(turn.Task.ID); err == nil && len(store.LiveChats(chats)) >= 2 {
+		subtitle += " (" + turn.Chat.Name + ")"
 	}
 	return Notification{
-		Key:      task.ID + ":waiting:" + task.LastTouched.UTC().Format(time.RFC3339Nano),
-		Subtitle: task.Title + ": your move",
+		Key:      turn.Task.ID + ":" + turn.Chat.ID + ":waiting:" + turn.Chat.LastActivity.UTC().Format(time.RFC3339Nano),
+		Subtitle: subtitle,
 		Body:     body,
 	}
 }

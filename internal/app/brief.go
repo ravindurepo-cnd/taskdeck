@@ -35,10 +35,10 @@ func (app *App) BriefDue(task store.Task, parkTime time.Time) bool {
 	if !briefTime.Before(parkTime) {
 		return false
 	}
-	links, _ := app.Store.Sessions(task.ID)
+	chats, _ := app.loadChats(task.ID)
 	turns := 0
-	for _, link := range links {
-		if session := app.describeSession(task, link); session.hasTranscript {
+	for _, chat := range store.LiveChats(chats) {
+		if session := app.describeSession(task, linkFromChat(chat)); session.hasTranscript {
 			turns += session.summary.PromptsSince(briefTime)
 		}
 	}

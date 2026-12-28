@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sort"
@@ -39,87 +40,36 @@ func DescribeDone(task store.Task) string {
 	return text
 }
 
-// SyncResult says what a sync changed. FinishedTurns are tasks whose agent finished a turn
-// since the last sync; NowWaiting are those of them that just became the user's move.
+// SyncResult says what a sync changed. FinishedTurns are chats whose agent finished a turn
+// since the last sync; NowWaiting are chats that just became the person's move without a
+// reading (readings turned off).
 type SyncResult struct {
 	Changed       int
-	NowWaiting    []store.Task
-	FinishedTurns []store.Task
+	NowWaiting    []ChatTurn
+	FinishedTurns []ChatTurn
 }
 
 // agentWorkingWindow is how recently a chat must have been written, mid-turn, for its agent
 // to count as working rather than idle.
 const agentWorkingWindow = 10 * time.Minute
 
-// Sync refreshes tasks from their linked sessions. For each open task whose newest
-// transcript has activity after last_touched, the status line becomes the last agent
-// message, needs-me follows whether the agent is waiting on the user, and last_touched moves
-// to that activity.
+// Sync refreshes every open task's chats from what Claude Code, Orca and the transcripts say.
 func (app *App) Sync() (SyncResult, error) {
 	tasks, _, err := app.Store.List()
 	if err != nil {
 		return SyncResult{}, err
 	}
+	snapshot := app.takeStateSnapshot(context.Background())
 	var result SyncResult
 	for index := range tasks {
-		wasWaiting := tasks[index].NeedsMe
-		outcome := app.syncTask(&tasks[index])
-		if !outcome.changed {
-			continue
+		changed, finished, waiting := app.syncTaskChats(&tasks[index], snapshot)
+		if changed {
+			result.Changed++
 		}
-		result.Changed++
-		if !outcome.finishedTurn {
-			continue
-		}
-		result.FinishedTurns = append(result.FinishedTurns, tasks[index])
-		if tasks[index].NeedsMe && !wasWaiting {
-			result.NowWaiting = append(result.NowWaiting, tasks[index])
-		}
+		result.FinishedTurns = append(result.FinishedTurns, finished...)
+		result.NowWaiting = append(result.NowWaiting, waiting...)
 	}
 	return result, nil
-}
-
-type syncOutcome struct {
-	changed      bool
-	finishedTurn bool
-}
-
-// syncTask records whether the task's agent is working or idle, and, when its chat has
-// activity newer than last_touched, takes the agent's last message as a first status (the
-// summary model refines it) and makes it the user's move when the turn has ended.
-func (app *App) syncTask(task *store.Task) syncOutcome {
-	app.LinkNewSessions(*task)
-	session, ok := app.currentSession(*task)
-	if !ok || !session.hasTranscript {
-		return syncOutcome{}
-	}
-	summary := session.summary
-	state := agentStateOf(summary, app.Now())
-	outcome := syncOutcome{changed: state != task.AgentState}
-	task.AgentState = state
-	if summary.LastActivity.After(task.LastTouched) {
-		if status := StatusLineFrom(summary.LastAgentText); status != "" {
-			task.StatusLine = status
-		}
-		task.NeedsMe = summary.WaitingOnUser
-		task.LastTouched = summary.LastActivity.In(app.Now().Location())
-		outcome = syncOutcome{changed: true, finishedTurn: summary.WaitingOnUser}
-		app.logEvent(task.ID, "sync", map[string]any{"status": task.StatusLine, "needs_me": task.NeedsMe,
-			"agent": state, "session_id": session.link.SessionID})
-	}
-	if !outcome.changed || app.Store.Save(task) != nil {
-		return syncOutcome{}
-	}
-	return outcome
-}
-
-// agentStateOf is "working" while a turn is under way and the chat was written recently,
-// and "idle" when the turn ended or the chat went quiet.
-func agentStateOf(summary claude.Summary, now time.Time) string {
-	if summary.WaitingOnUser || now.Sub(summary.LastActivity) > agentWorkingWindow {
-		return store.AgentIdle
-	}
-	return store.AgentWorking
 }
 
 // ToggleNeedsMe flips the needs-me flag, for when the user says a task is blocked on them.
@@ -189,13 +139,14 @@ func (app *App) missingTools() []string {
 	return missing
 }
 
-// sessionsWithoutTranscript only looks for the files; it never reads them.
+// sessionsWithoutTranscript lists live chats whose session has no transcript on disk; it only
+// looks for the files and never reads them.
 func (app *App) sessionsWithoutTranscript(task store.Task) []string {
-	links, _ := app.Store.Sessions(task.ID)
+	chats, _ := app.loadChats(task.ID)
 	var missing []string
-	for _, link := range links {
-		if _, found := claude.TranscriptPath(app.ClaudeProjectsRoot, sessionDir(task, link), link.SessionID); !found {
-			missing = append(missing, link.SessionID)
+	for _, chat := range store.LiveChats(chats) {
+		if _, found := claude.TranscriptPath(app.ClaudeProjectsRoot, sessionDir(task, linkFromChat(chat)), chat.SessionID); !found {
+			missing = append(missing, chat.SessionID)
 		}
 	}
 	return missing
