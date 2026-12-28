@@ -44,6 +44,13 @@ type App struct {
 	chatIndexOnce      sync.Once
 	summaryJobs        summaryWork
 	orcaCheck          orcaAvailability
+	backgroundLock     backgroundLock
+}
+
+// backgroundLock is the open background.lock while this process holds it.
+type backgroundLock struct {
+	mutex sync.Mutex
+	file  *os.File
 }
 
 // orcaAvailability remembers the last answer about whether Orca is running.

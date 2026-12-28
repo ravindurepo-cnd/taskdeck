@@ -49,9 +49,13 @@ func (cache *summaryCache) read(path string) (claude.Summary, error) {
 	return reader.Update()
 }
 
-// RefreshHome is one home-screen refresh: sync sessions, alert about what newly needs the
-// user, update the status bar's count, and load the board.
+// RefreshHome is one home-screen refresh: sync chats, read finished turns, alert about what
+// newly needs the person, write task status into Orca, update the status bar's count, and load
+// the board. Only the process holding the background work does more than load the board.
 func (app *App) RefreshHome(ctx context.Context) (Board, error) {
+	if !app.holdBackgroundWork() {
+		return app.LoadBoard()
+	}
 	result, syncErr := app.Sync()
 	if app.Config.AutoSummaryEnabled() && len(result.FinishedTurns) > 0 {
 		app.summarizeTurnsInBackground(ctx, result.FinishedTurns)
@@ -66,6 +70,14 @@ func (app *App) RefreshHome(ctx context.Context) (Board, error) {
 	}
 	if app.Config.NotificationsEnabled() {
 		app.sendNotifications(ctx, app.pendingNotifications(result, board))
+	}
+	for _, section := range board.Sections {
+		for _, ranked := range section.Tasks {
+			if len(orcaDirectories(ranked.Chats)) > 0 {
+				task := ranked.Task
+				app.writeBackToOrca(ctx, &task, ranked.Chats)
+			}
+		}
 	}
 	if app.Tmux.Inside() {
 		_ = app.Tmux.SetGlobalOption(ctx, workspace.NeedsYouOption, NeedsYouText(board))

@@ -58,6 +58,15 @@ type Task struct {
 	Ticket      string     `json:"ticket,omitempty"`
 	SplitFrom   string     `json:"split_from,omitempty"`
 	StatusAt    time.Time  `json:"status_at,omitempty"`
+	// OrcaWritten remembers, per Orca workspace folder, what taskdeck last wrote there, so it
+	// writes only changes and sets the unread dot once per need.
+	OrcaWritten map[string]OrcaFields `json:"orca_written,omitempty"`
+}
+
+// OrcaFields is what taskdeck last wrote to one Orca workspace.
+type OrcaFields struct {
+	Comment   string `json:"comment"`
+	UnreadFor string `json:"unread_for,omitempty"`
 }
 
 // Agent states sync records from a task's chat.

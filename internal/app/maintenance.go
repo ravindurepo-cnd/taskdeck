@@ -24,6 +24,9 @@ func (app *App) Done(id string) (*store.Task, error) {
 	if err := app.Store.Save(task); err != nil {
 		return nil, err
 	}
+	if chats, err := app.loadChats(task.ID); err == nil {
+		app.markOrcaWorkspacesCompleted(context.Background(), chats)
+	}
 	app.logEvent(task.ID, "done", nil)
 	if err := app.Store.Archive(task.ID); err != nil {
 		return nil, err
