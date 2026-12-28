@@ -44,3 +44,10 @@ JSON lines. The entries taskdeck reads:
 - Files named `<id>.orphaned-….jsonl` are leftovers and are ignored.
 
 `internal/claude/transcript_test.go` (`TestProjectDirEncoding`) pins the rule with these paths.
+
+## Chat state
+
+taskdeck reads chat state from `claude agents --json --all` (Claude Code 2.1.349): background
+sessions carry `state` (working, blocked, done, failed, stopped) and, when blocked, `waitingFor`;
+live interactive sessions carry `status` (busy, waiting, idle). The transcripts in this folder
+are the fallback when a session is not listed.

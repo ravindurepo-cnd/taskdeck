@@ -12,9 +12,14 @@ taskdeck help       # the CLI
 ## How it works
 
 `taskdeck` opens a workspace: a private tmux server (`tmux -L taskdeck`, separate from any
-tmux you use) whose first window is the home screen. Every code task's Claude chat is a window
-beside it. Run `taskdeck` again from anywhere to come back; `q` on the home screen leaves and
-keeps everything running.
+tmux you use) whose first window is the home screen. Run `taskdeck` again from anywhere to come
+back; `q` on the home screen leaves and keeps everything running.
+
+**A task holds chats.** A code task has a main chat and any number of sub-chats (for example an
+"api fix" and a "backfill" split off the same ticket), each usually in its own worktree. Each
+chat runs on a **surface**: a terminal in its Orca workspace when Orca is running (so Orca's
+sidebar and phone app show it), or a window of the tmux workspace otherwise. `"surface"` in
+config.json picks: `auto` (default), `orca` or `tmux`.
 
 Inside a chat, a slim bar at the bottom always shows **⌂ Home**, **⏸ Park** and **✓ Done**, plus
 how many tasks need you. Click them, or press `Ctrl-b h`, `Ctrl-b P`, `Ctrl-b D`.
@@ -24,26 +29,32 @@ how many tasks need you. Click them, or press `Ctrl-b h`, `Ctrl-b P`, `Ctrl-b D`
 The list is grouped by whose move it is:
 
 - **NEEDS YOU NOW**: it depends on you. An agent finished and needs you, you said it's yours,
-  a check-back time arrived, or it went untouched past its stale limit (24h by default).
+  a check-back time arrived, or it went untouched past its stale limit (24h by default). When a
+  task has several chats, each chat that needs you gets its own numbered row under the task
+  (`└ api fix   asks you`), so nothing that needs you hides inside a task.
 - **IN PROGRESS**: it depends on someone or something else. The row says what: "agent working"
   (only while the chat's agent is actually mid-turn), "back 09:42" (waiting, with a check-back
   time), "waiting on CircleCI", or when it was last updated.
 - **PARKED**: set aside on purpose, optionally until a wake time.
 
 The card on the right says why the selected task is where it is, with its status, next action,
-a **Summary** (its brief) and recent activity. Hover a row to preview its card. Everything is
+its **Chats** (`v` shows retired ones), a **Summary** (its brief) and recent activity. Hover a row to preview its card. Everything is
 clickable; click a selected row again to open it.
 
 | Key | Does |
 |---|---|
 | `↑` `↓` / `j` `k` | move |
-| `⏎` | open: a code task's chat, or the Update dialog for anything else |
+| `1`-`9` | jump to a row, chat rows included |
+| `⏎` | open: a code task's main chat, a chat row's chat, or the Update dialog for anything else |
 | `u` | update: say what happened in plain words, or pick Mine / Wait 15m / Wait 1h / Tomorrow |
 | `e` | details: title, next action, due date, priority |
 | `p` | park, with an optional note and wake time (an empty note uses the agent's last message) |
 | `d` | done: archive (asks first; worktree and chat history stay on disk) |
-| `n` | flag or unflag as your move |
-| `l` | chats: pick which chat this task opens (its linked chats first, then recent ones; paste a session id to find one) |
+| `n` | flag or unflag as your move (on a chat row: that chat) |
+| `s` | new chat for this task, from a short brief, in its own worktree or this folder |
+| `h` | hand off: a fresh chat from a brief replaces the chat (taskdeck writes the brief if you leave it empty) |
+| `x` | on a chat row: retire the chat (its transcript and worktree stay) |
+| `l` | chats: open one of the task's chats, or file another chat under it (paste a session id to find one) |
 | `a` | new task (a code task creates a branch, worktree and chat) |
 | `i` | import an existing worktree (also the **⇣ Import** button) |
 | `c` | open or close the assistant beside the list (also `Ctrl-b a`); `C` clears it |
@@ -53,13 +64,17 @@ clickable; click a selected row again to open it.
 
 ## How tasks keep themselves up to date
 
-- **Chats are found automatically** when their agent worked inside the task's worktree, wherever
-  the transcript is stored (a chat that started in a parent folder and moved in counts). To open
-  a particular chat, or one that works on the worktree from somewhere else (an Orca workspace),
-  use **☰ Chats**: it lists the task's chats first, then recent ones that mention the worktree,
-  and the one you pick becomes the task's chat and opens with `claude --resume`.
-- **When an agent finishes a turn**, a small model (Haiku by default) reads the end of the chat
-  and fills in the status, the next action and whose move it is. If you must act, you get an
+- **Chat state comes from the agent tools**: `claude agents --json` (working, blocked and on
+  what, done), Orca's agent states for chats in Orca, and the transcript as a last resort.
+  taskdeck never decides an agent's state itself. Background work (sync, readings, alerts, Orca
+  write-back) runs in one taskdeck process at a time.
+- **Chats are found automatically** when their agent worked in the task's folders. A session that
+  starts after a chat's own session ended (`/clear`) continues that chat; an agent started next
+  to a running one becomes a new sub-chat. **☰ Chats** files any other chat under the task.
+- **Opening always resumes** the chat with `claude --resume`, however long or old it is. When a
+  chat gets too long, hand it off instead (`h`).
+- **When an agent finishes a turn**, a small model (Haiku by default) reads the end of that chat
+  and fills in its status, next action and whose move it is; each chat keeps its own reading. If you must act, you get an
   alert with the next action; if it's waiting on CI or a person, it gets a check-back time.
 - **Update reads plain words**. "released the hold, waiting on CI, check in 15 min" becomes:
   waiting on CircleCI, check back 09:42. If what you typed is ambiguous, the note is saved and
@@ -72,12 +87,43 @@ clickable; click a selected row again to open it.
 Times can be typed as `thu 09:00`, `tomorrow`, `+2h`, `12/10/26 09:00` or `2026-12-10 09:00`.
 Dates are shown as MM/DD/YY.
 
+## Splitting work, new tickets, handoffs
+
+Agents do this for you through the `taskdeck` command (run `taskdeck skill install` once to teach
+Claude Code and other agents): ask the chat to "split this into the api fix and the backfill" or
+"start a separate ticket for the backfill" or "hand off and start fresh", and it writes a short
+brief and runs one of:
+
+```
+taskdeck chat new --name "api fix" --brief - <<'EOF' … EOF        # sub-chat, own worktree
+taskdeck chat new --name "reviewer" --same-worktree --brief - …   # sub-chat in this folder
+taskdeck task new --title "…" --ticket PSUP-3200 [--base main] --brief - …
+taskdeck handoff --brief - …                                      # fresh chat, old one retired
+taskdeck update "released the hold, waiting on CI"                # inside a chat: no id needed
+taskdeck chat list | retire <chat> | restore <chat>
+```
+
+A new chat starts from its brief (saved in the task's `briefs/` folder) plus pointers to the
+repo's `GLOSSARY.md` and `docs/adr/` (as the grill-with-docs skill writes them), never from a copy
+of another conversation. A sub-chat's worktree branches from its caller's branch; in Orca it is a
+child workspace of the task's main workspace. A new ticket branches from `--base`, else
+`base_branches` in config.json, else the remote's default branch.
+
+**Orca:** taskdeck writes each task's status and next action into its Orca workspace comment
+(only when it changes), sets the workspace's unread dot once per new need, and marks it completed
+when the task is done. It never clears the dot. To see the whole list on your phone, open a
+terminal tab in an Orca folder workspace named "taskdeck" and run `taskdeck home` in it.
+
+`taskdeck rpc` serves the same board and actions as JSON lines on stdin and stdout, for the Orca
+panel that is coming next.
+
 ## Notifications
 
 - **Your Orca and Claude Code alerts keep working:** the workspace passes Orca's hook variables
   and terminal bells through to every chat.
 - **taskdeck adds a macOS notification** when an agent finishes its turn and is waiting on you,
-  and when a wake time arrives. Each is sent once.
+  and when a task's wake time or a chat's check-back time arrives. Each is sent once. For chats
+  in Orca, Orca sends the "agent finished" alert itself (desktop and phone), so taskdeck doesn't.
 - Turn them off with `"notifications": false` in `~/.taskdeck/config.json`.
 
 ## Bringing in existing work
@@ -97,10 +143,11 @@ Claude Code keeps transcripts, and how that was verified, is in `docs/claude-cod
 
 ## Settings (`~/.taskdeck/config.json`)
 
-`stale_after_default` (24h), `resume_max_messages` (200), `resume_max_age` (72h),
-`brief_every_turns` (5), `tmux_session` (taskdeck), `claude_bin` (claude), `default_repo`,
-`mouse` (true), `notifications` (true), `auto_summary` (true), `summary_model` (haiku). Prompts
-and preferences live in `~/.taskdeck/prompts/`.
+`stale_after_default` (24h), `brief_every_turns` (5), `tmux_session` (taskdeck), `claude_bin`
+(claude), `default_repo`, `mouse` (true), `notifications` (true), `auto_summary` (true),
+`summary_model` (haiku), `surface` (auto), `orca_bin` (the Orca app's `orca`), `base_branches`
+(per repo root, the branch new tickets start from). `resume_max_messages` and `resume_max_age`
+are read but no longer used. Prompts and preferences live in `~/.taskdeck/prompts/`.
 
 ## Trade-offs to know
 
@@ -110,5 +157,7 @@ and preferences live in `~/.taskdeck/prompts/`.
 - **Ctrl-b inside a chat:** tmux's prefix is the default `Ctrl-b`. Claude Code's own `Ctrl-b`
   (run in background) needs to be pressed twice.
 - **Done closes the chat:** it ends that agent; its transcript stays on disk.
-- **Resuming a chat:** a short, recent chat resumes with `claude --resume`. A long or old one
-  starts fresh from the brief, with the old transcript's path included.
+- **Resuming a chat:** a chat always resumes with `claude --resume`; a chat whose transcript is
+  gone starts a new session from the brief. Hand off (`h`) when a chat has grown too long.
+- **Orca terminals:** Orca renames tabs and changes terminal handles when it restarts; taskdeck
+  remembers each chat's last terminal and checks it still exists before using it.
