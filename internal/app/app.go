@@ -58,10 +58,14 @@ func Open() (*App, error) {
 		return nil, err
 	}
 	settings, loadErr := config.Load(home)
+	taskStore := store.New(home)
+	for _, migrateErr := range taskStore.MigrateAll() {
+		fmt.Fprintln(os.Stderr, "taskdeck: could not move sessions to chats:", migrateErr)
+	}
 	application := &App{
 		Home:               home,
 		Config:             settings,
-		Store:              store.New(home),
+		Store:              taskStore,
 		ClaudeProjectsRoot: claudeProjectsRoot,
 		Runner:             runner.Exec{},
 		LookPath:           exec.LookPath,
