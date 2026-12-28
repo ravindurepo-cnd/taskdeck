@@ -172,12 +172,9 @@ func TestLinkChatDialog(t *testing.T) {
 		t.Fatalf("dialog:\n%s", view)
 	}
 	model = press(t, model, key("enter"))
-	links, _ := application.Store.Sessions(task.ID)
-	if len(links) != 1 || links[0].SessionID != "orca-chat" {
-		t.Errorf("links = %+v", links)
-	}
-	if picked, _ := application.Store.Load(task.ID); picked.ChatSession != "orca-chat" {
-		t.Errorf("chat not picked: %+v", picked)
+	chats, _ := application.Store.LoadChats(task.ID)
+	if len(chats) != 1 || chats[0].SessionID != "orca-chat" || !chats[0].Main {
+		t.Errorf("chat not picked: %+v", chats)
 	}
 	if !strings.Contains(model.ExitMessage(), "attach-session") {
 		t.Errorf("exit message = %q", model.ExitMessage())
