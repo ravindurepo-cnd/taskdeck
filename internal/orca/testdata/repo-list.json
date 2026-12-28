@@ -1,0 +1,1 @@
+{"id":"repos-1","ok":true,"result":{"repos":[{"id":"repo-1","path":"/work/repo","displayName":"repo","kind":"git"},{"id":"repo-2","path":"/work/other","displayName":"other","kind":"git"}]}}

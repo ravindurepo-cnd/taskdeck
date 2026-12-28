@@ -1,0 +1,1 @@
+{"id":"local-status","ok":true,"result":{"target":{"kind":"local"},"app":{"running":true},"runtime":{"state":"ready","reachable":true,"connectionState":"connected"}}}

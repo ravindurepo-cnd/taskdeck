@@ -1,0 +1,6 @@
+{"id":"ps-1","ok":true,"result":{"worktrees":[
+ {"workspaceKind":"git","worktreeId":"repo-1::/work/repo-feature","repoId":"repo-1","path":"/work/repo-feature","branch":"refs/heads/feature","displayName":"Feature work","workspaceStatus":"in-progress","comment":"testing the fix","unread":true,"parentWorktreeId":"repo-1::/work/repo","childWorktreeIds":[],"isMainWorktree":false,
+  "agents":[{"paneKey":"pane-a:leaf-a","state":"done","agentType":"claude","updatedAt":1796384500645,"stateStartedAt":1796384500645,"interrupted":false}]},
+ {"workspaceKind":"git","worktreeId":"repo-1::/work/repo","repoId":"repo-1","path":"/work/repo","branch":"refs/heads/main","displayName":"main","workspaceStatus":"in-progress","comment":"","unread":false,"parentWorktreeId":null,"childWorktreeIds":["repo-1::/work/repo-feature"],"isMainWorktree":true,
+  "agents":[]}
+]}}
