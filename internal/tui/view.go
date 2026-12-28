@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -132,8 +133,12 @@ func (model Model) renderBody(width, height int) string {
 func (model Model) listLineCount() int {
 	count := 0
 	for _, section := range model.visibleSections() {
-		if len(section.Tasks) > 0 {
-			count += len(section.Tasks) + 2
+		if len(section.Tasks) == 0 {
+			continue
+		}
+		count += len(section.Tasks) + 2
+		for _, ranked := range section.Tasks {
+			count += len(ranked.ChatRows)
 		}
 	}
 	if len(model.rows) == 0 {
@@ -166,6 +171,15 @@ func (model Model) renderList(width, height int) string {
 			row := model.renderRow(ranked, rowIndex, width, titleWidth, isSelected)
 			lines = append(lines, model.zones.Mark("row:"+ranked.Task.ID, row))
 			rowIndex++
+			for _, chatRow := range ranked.ChatRows {
+				isSelected := rowIndex == model.cursor
+				if isSelected {
+					selectedLine = len(lines)
+				}
+				line := model.renderChatRow(ranked, chatRow, rowIndex, width, titleWidth, isSelected)
+				lines = append(lines, model.zones.Mark("row:"+ranked.Task.ID+"/"+chatRow.Chat.ID, line))
+				rowIndex++
+			}
 		}
 	}
 	if len(model.rows) == 0 {
@@ -186,10 +200,106 @@ func (model Model) renderList(width, height int) string {
 // titles start in one column.
 func (model Model) titleColumnWidth(listWidth int) int {
 	longest := 0
-	for _, ranked := range model.rows {
-		longest = max(longest, lipgloss.Width(oneLine(ranked.Task.Title)))
+	for _, row := range model.rows {
+		title := row.Ranked.Task.Title
+		if row.Chat != nil {
+			title = chatRowTitle(row.Chat.Chat)
+		}
+		longest = max(longest, lipgloss.Width(oneLine(title)))
 	}
 	return max(14, min(longest, listWidth*2/5))
+}
+
+// chatRowTitle is how a chat row names its chat, under its task.
+func chatRowTitle(chat store.Chat) string {
+	return "  └ " + chat.Name
+}
+
+// renderChatRow is a chat that needs the person, under its task: number, its name, what it
+// asks or what is next, and why it needs the person.
+func (model Model) renderChatRow(ranked store.RankedTask, chatRow store.RankedChat, rowIndex, width, titleWidth int, selected bool) string {
+	var background lipgloss.TerminalColor
+	if selected {
+		background = colorSelected
+	}
+	paint := func(style lipgloss.Style, text string) string {
+		if background != nil {
+			style = style.Background(background)
+		}
+		return style.Render(text)
+	}
+	marker := paint(lipgloss.NewStyle(), " ")
+	if selected {
+		marker = paint(styleAccent.Bold(true), "▌")
+	}
+	number := " "
+	if rowIndex < 9 {
+		number = strconv.Itoa(rowIndex + 1)
+	}
+	marker += paint(styleMuted, number) + paint(lipgloss.NewStyle(), " ")
+	indent := paint(lipgloss.NewStyle(), strings.Repeat(" ", lipgloss.Width(renderKindTag(ranked.Task.Kind, nil))))
+	reasonText := paint(lipgloss.NewStyle().Foreground(colorYourMove), chatRow.Reason+" ")
+	room := width - lipgloss.Width(marker) - lipgloss.Width(indent) - lipgloss.Width(reasonText) - 2
+	title := truncateText(oneLine(chatRowTitle(chatRow.Chat)), min(titleWidth, room))
+	middle := paint(styleText, title)
+	hint := chatRow.Chat.NextAction
+	if hint == "" {
+		hint = chatRow.Chat.StatusLine
+	}
+	padding := max(0, min(titleWidth, room)-lipgloss.Width(title))
+	if remaining := room - lipgloss.Width(title) - padding - 2; hint != "" && remaining > 6 {
+		middle += paint(styleMuted, strings.Repeat(" ", padding+2)+truncateText(oneLine(hint), remaining))
+	}
+	gap := max(1, width-lipgloss.Width(marker)-lipgloss.Width(indent)-lipgloss.Width(middle)-lipgloss.Width(reasonText))
+	return marker + indent + middle + paint(lipgloss.NewStyle(), strings.Repeat(" ", gap)) + reasonText
+}
+
+// renderChats lists a task's chats on its card, main first: a state dot, the name and one
+// line of what it is doing. Retired chats are counted, and shown after v.
+func (model Model) renderChats(task store.Task, innerWidth int) string {
+	chats, err := model.application.Store.LoadChats(task.ID)
+	if err != nil || len(chats) == 0 {
+		return ""
+	}
+	sort.SliceStable(chats, func(first, second int) bool { return chats[first].Main && !chats[second].Main })
+	now := model.application.Now()
+	var lines []string
+	retired := 0
+	for _, chat := range chats {
+		if chat.Retired && !model.showRetired {
+			retired++
+			continue
+		}
+		dot, color := "○", colorFaint
+		switch {
+		case chat.Retired:
+			dot = "·"
+		case store.ChatNeedsPerson(chat, now):
+			dot, color = "●", colorYourMove
+		case chat.State == store.ChatWorking:
+			dot, color = "◐", colorRunning
+		}
+		name := chat.Name
+		if chat.Retired {
+			name += " (retired)"
+		}
+		status := chat.StatusLine
+		if status == "" {
+			status = chat.NextAction
+		}
+		line := lipgloss.NewStyle().Foreground(color).Render(dot) + " " + styleText.Render(truncateText(oneLine(name), 20))
+		if remaining := innerWidth - lipgloss.Width(line) - 2; status != "" && remaining > 6 {
+			line += "  " + styleMuted.Render(truncateText(oneLine(status), remaining))
+		}
+		lines = append(lines, line)
+	}
+	if retired > 0 {
+		lines = append(lines, styleMuted.Render(fmt.Sprintf("+ %d retired · v to show", retired)))
+	}
+	if len(chats) == 1 && retired == 0 {
+		return ""
+	}
+	return styleLabel.Render("Chats") + "\n" + strings.Join(lines, "\n")
 }
 
 // renderRow is one task: selection bar, its number key (1-9), kind, title, a muted hint of
@@ -222,9 +332,10 @@ func (model Model) renderRow(ranked store.RankedTask, rowIndex, width, titleWidt
 	room := width - lipgloss.Width(marker) - lipgloss.Width(kind) - lipgloss.Width(reasonText) - 2
 	title := truncateText(oneLine(ranked.Task.Title), min(titleWidth, room))
 	middle := paint(styleText, title)
-	hint := ranked.Task.NextAction
+	status, next := store.ShownStatus(ranked.Task, ranked.Chats, model.application.Now())
+	hint := next
 	if hint == "" {
-		hint = ranked.Task.StatusLine
+		hint = status
 	}
 	padding := max(0, min(titleWidth, room)-lipgloss.Width(title))
 	if remaining := room - lipgloss.Width(title) - padding - 2; hint != "" && remaining > 6 {
@@ -291,9 +402,10 @@ func (model Model) cardSections(ranked store.RankedTask, innerWidth int, level c
 	headline := lipgloss.JoinHorizontal(lipgloss.Top, title,
 		strings.Repeat(" ", max(1, innerWidth-lipgloss.Width(title)-lipgloss.Width(kind))), kind)
 	why := lipgloss.NewStyle().Foreground(reasonColor(ranked)).Render(whyText(ranked))
+	status, next := store.ShownStatus(task, ranked.Chats, model.application.Now())
 	details := []string{
-		cardField("Status", fieldValue(valueOrDash(task.StatusLine)), innerWidth),
-		cardField("Next", fieldValue(valueOrDash(task.NextAction)), innerWidth),
+		cardField("Status", fieldValue(valueOrDash(status)), innerWidth),
+		cardField("Next", fieldValue(valueOrDash(next)), innerWidth),
 		cardField("Due", formatDue(task)+styleMuted.Render("   Priority ")+styleText.Render(priorityName(task.Priority)), innerWidth),
 	}
 	if task.Worktree != nil && level < cardOneLineFields {
@@ -304,6 +416,9 @@ func (model Model) cardSections(ranked store.RankedTask, innerWidth int, level c
 		details = append(details, lipgloss.NewStyle().Foreground(colorAttention).Render("⚠ "+note))
 	}
 	sections := []string{headline + "\n" + why, strings.Join(details, "\n")}
+	if chats := model.renderChats(task, innerWidth); chats != "" && level < cardOneLineFields {
+		sections = append(sections, chats)
+	}
 	if summary := model.renderSummary(task, innerWidth); summary != "" && level < cardNoSummary {
 		sections = append(sections, summary)
 	}
@@ -389,10 +504,13 @@ func (model Model) cardButtons(task store.Task) ([]string, []string) {
 	main := []button{{"update", "✎ Update", buttonPrimary}, {"needs", needsLabel, buttonSecondary}}
 	if task.Kind == store.KindCode {
 		main = []button{{"open", "▶ Open chat", buttonPrimary}, {"update", "✎ Update", buttonSecondary},
-			{"needs", needsLabel, buttonSecondary}}
+			{"needs", needsLabel, buttonSecondary}, {"chat", "+ Chat", buttonSecondary}}
 	}
 	more := []button{{"edit", "✐ Details", buttonSecondary}, {"park", "⏸ Park", buttonSecondary},
 		{"done", "✓ Done", buttonSecondary}, {"link", "☰ Chats", buttonSecondary}}
+	if task.Kind == store.KindCode {
+		more = append(more, button{"handoff", "⇢ Handoff", buttonSecondary})
+	}
 	render := func(buttons []button) []string {
 		var rendered []string
 		for _, entry := range buttons {
@@ -417,9 +535,22 @@ func whyText(ranked store.RankedTask) string {
 	if ranked.Task.WaitingOn != "" {
 		waitingOn = ranked.Task.WaitingOn
 	}
+	for _, chat := range ranked.Chats {
+		if waitingOn == "others" && chat.WaitingOn != "" {
+			waitingOn = chat.WaitingOn
+		}
+	}
 	switch ranked.Group {
 	case store.GroupNeedsYou:
 		switch {
+		case strings.Contains(reason, "chats need you") || strings.Contains(reason, "chats needs you"):
+			return "Your move · " + reason
+		case reason == "your move":
+			return "Your move · the agent finished and it's your turn"
+		case reason == "asks you":
+			return "Your move · the agent is asking you something"
+		case reason == "needs permission":
+			return "Your move · the agent needs your permission"
 		case strings.HasPrefix(reason, "waiting on you") && isCode && ranked.Task.AgentState == store.AgentIdle:
 			return "Your move · the agent is waiting for you"
 		case strings.HasPrefix(reason, "waiting on you"):
@@ -437,6 +568,8 @@ func whyText(ranked store.RankedTask) string {
 			return "Waiting on " + waitingOn + " · check back " + strings.TrimPrefix(reason, "back ")
 		case reason == "agent working":
 			return "Agent working on it now"
+		case strings.Contains(reason, " working"):
+			return "Agents working · " + reason
 		case strings.HasPrefix(reason, "waiting on "):
 			return "Waiting on " + waitingOn
 		case isCode:
@@ -461,7 +594,12 @@ func (model Model) renderFooter(width int) string {
 		return " " + truncateText(style.Render(icon+oneLine(model.message)), width-2)
 	}
 	hints := [][2]string{{"↑↓", "move"}, {"1-9", "pick"}, {"⏎", "open"}, {"u", "update"}, {"e", "details"}, {"p", "park"},
-		{"d", "done"}, {"n", "needs me"}, {"a", "new"}, {"i", "import"}, {"c", "ask"}, {"/", "search"}, {"q", "leave"}}
+		{"d", "done"}, {"n", "needs me"}, {"s", "new chat"}, {"h", "handoff"}, {"a", "new"}, {"i", "import"}, {"c", "ask"},
+		{"/", "search"}, {"q", "leave"}}
+	if _, isChatRow := model.selectedChat(); isChatRow && model.form == nil && !model.searching {
+		hints = [][2]string{{"↑↓", "move"}, {"1-9", "pick"}, {"⏎", "open chat"}, {"n", "done with it"}, {"x", "retire"},
+			{"h", "handoff"}, {"s", "new chat"}, {"u", "update task"}, {"q", "leave"}}
+	}
 	switch {
 	case model.form != nil && model.form.kind == formLinkChat:
 		hints = [][2]string{{"type", "to search"}, {"↑↓", "choose"}, {"⏎", "open"}, {"esc", "cancel"}}

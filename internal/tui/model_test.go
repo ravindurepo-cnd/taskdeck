@@ -442,7 +442,7 @@ func TestNumberKeysPickRowsFromTheTop(t *testing.T) {
 	}
 	model := openModel(application)
 	model = press(t, model, key("2"))
-	if model.cursor != 1 || model.selectedID != model.rows[1].Task.ID {
+	if model.cursor != 1 || model.selectedID != model.rows[1].key() {
 		t.Errorf("2 picked row %d", model.cursor)
 	}
 	model = press(t, model, key("9"))

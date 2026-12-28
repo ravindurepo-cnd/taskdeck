@@ -21,6 +21,9 @@ const (
 	formEdit
 	formImport
 	formLinkChat
+	formNewChat
+	formHandoff
+	formRetireChat
 )
 
 type fieldKind int
@@ -61,6 +64,7 @@ type form struct {
 	danger      bool
 	err         string
 	targetID    string
+	chatID      string
 	listedRepo  string
 }
 
@@ -429,4 +433,50 @@ func formatDue(task store.Task) string {
 		return "—"
 	}
 	return task.Due.Format("01/02/06 15:04")
+}
+
+// newChatForm asks for a sub-chat of the task: a name, where it works, and a short brief it
+// starts from (not a copy of another chat).
+func newChatForm(task store.Task) *form {
+	return &form{
+		kind:     formNewChat,
+		title:    "New chat",
+		subtitle: task.Title,
+		fields: []*formField{
+			textField("name", "Name", "", "e.g. api fix"),
+			choiceField("where", "Works in", []choiceOption{{"own", "Its own worktree"}, {"same", "This folder"}}, "own"),
+			textField("brief", "Brief", "", "goal, what's done, the next action, key files"),
+		},
+		submitLabel: "+ Start chat",
+		targetID:    task.ID,
+	}
+}
+
+// handoffForm replaces a chat with a fresh one from a brief; left empty, taskdeck writes the
+// brief from the chat.
+func handoffForm(task store.Task, chat store.Chat) *form {
+	return &form{
+		kind:     formHandoff,
+		title:    "Hand off “" + chat.Name + "”",
+		subtitle: "A fresh chat starts from a short brief; this one is retired and its window closed.",
+		fields: []*formField{
+			textField("brief", "Brief", "", "leave empty and taskdeck writes it from the chat"),
+		},
+		submitLabel: "⇢ Hand off",
+		targetID:    task.ID,
+		chatID:      chat.ID,
+	}
+}
+
+// retireChatForm confirms retiring a chat.
+func retireChatForm(task store.Task, chat store.Chat) *form {
+	return &form{
+		kind:        formRetireChat,
+		title:       "Retire “" + chat.Name + "”?",
+		subtitle:    "It leaves the list and its window closes. Its transcript and worktree stay; restore it any time.",
+		submitLabel: "Retire",
+		danger:      true,
+		targetID:    task.ID,
+		chatID:      chat.ID,
+	}
 }

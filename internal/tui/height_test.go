@@ -30,11 +30,46 @@ func TestViewAlwaysFitsTheTerminal(t *testing.T) {
 	for _, size := range [][2]int{{160, 40}, {160, 30}, {150, 24}, {120, 20}, {100, 16}, {80, 24}, {60, 18}} {
 		model := openModel(application)
 		model.width, model.height = size[0], size[1]
-		for index, ranked := range model.rows {
-			if ranked.Task.ID == task.ID {
+		for index, row := range model.rows {
+			if row.Ranked.Task.ID == task.ID && row.Chat == nil {
 				model.moveCursorTo(index)
 			}
 		}
+		assertFits(t, model, size)
+	}
+}
+
+// TestViewWithManyChatsFitsTheTerminal checks a task with six chats, four of them needing you,
+// whose rows and card chat list both grow.
+func TestViewWithManyChatsFitsTheTerminal(t *testing.T) {
+	application, _ := newTestApplication(t, false)
+	worktree := t.TempDir()
+	task := &store.Task{Title: "delivery day issue", Kind: store.KindCode, Worktree: &worktree}
+	if err := application.Store.Create(task, testNow); err != nil {
+		t.Fatal(err)
+	}
+	var chats []store.Chat
+	for index, name := range []string{"main", "api fix", "sync backfill", "docs", "reviewer", "load test"} {
+		chats = append(chats, store.Chat{ID: "c" + string(rune('1'+index)), Name: name, Main: index == 0, Directory: worktree,
+			NeedsMe: index > 0 && index < 5, NextAction: strings.Repeat("Decide what to do with the warehouse days next. ", 2)})
+	}
+	if err := application.Store.SaveChats(task.ID, chats); err != nil {
+		t.Fatal(err)
+	}
+	for _, title := range []string{"Novic notifications", "routes+ times staging", "tdb 35 invalid warehouse"} {
+		addTask(t, application, title, store.KindOther)
+	}
+	for _, size := range [][2]int{{160, 40}, {160, 30}, {150, 24}, {120, 20}, {100, 16}, {80, 24}, {60, 18}} {
+		model := openModel(application)
+		model.width, model.height = size[0], size[1]
+		model.moveCursorTo(2)
+		assertFits(t, model, size)
+	}
+}
+
+func assertFits(t *testing.T, model Model, size [2]int) {
+	t.Helper()
+	{
 		view := model.View()
 		if height := lipgloss.Height(view); height > size[1] {
 			t.Errorf("%dx%d: the view is %d lines tall", size[0], size[1], height)

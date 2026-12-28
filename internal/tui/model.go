@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -29,7 +30,8 @@ type Model struct {
 	application    *app.App
 	zones          *zone.Manager
 	board          app.Board
-	rows           []store.RankedTask
+	rows           []homeRow
+	showRetired    bool
 	cursor         int
 	selectedID     string
 	activity       []app.Activity
@@ -243,6 +245,37 @@ func (model Model) runTaskAction(action string) (tea.Model, tea.Cmd) {
 	if !ok {
 		return model, nil
 	}
+	if chat, isChatRow := model.selectedChat(); isChatRow {
+		switch action {
+		case "enter", "o":
+			return model.openChat(task, chat)
+		case "n":
+			return model, model.toggleChatNeed(task, chat)
+		case "x":
+			model.form = retireChatForm(task, chat)
+			return model, nil
+		}
+	}
+	switch action {
+	case "s":
+		model.form = newChatForm(task)
+		return model, nil
+	case "h":
+		chat, isChatRow := model.selectedChat()
+		if !isChatRow {
+			main, found := store.MainChat(model.rows[model.cursor].Ranked.Chats)
+			if !found {
+				model.setError(errorText("this task has no chat to hand off"))
+				return model, nil
+			}
+			chat = main
+		}
+		model.form = handoffForm(task, chat)
+		return model, nil
+	case "v":
+		model.showRetired = !model.showRetired
+		return model, nil
+	}
 	switch action {
 	case "enter", "o":
 		return model.open(task)
@@ -260,6 +293,35 @@ func (model Model) runTaskAction(action string) (tea.Model, tea.Cmd) {
 		return model.openLinkChat(task)
 	}
 	return model, nil
+}
+
+// openChat opens one chat of a task on its surface.
+func (model Model) openChat(task store.Task, chat store.Chat) (tea.Model, tea.Cmd) {
+	model.message = "opening " + chat.Name + "…"
+	application := model.application
+	return model, runOperation(func() (operationFinishedMessage, error) {
+		result, err := application.OpenChat(context.Background(), task.ID, chat.ID, true)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: result.Message, quit: result.AttachCommand != ""}, nil
+	})
+}
+
+// toggleChatNeed flips whether a chat waits on the person.
+func (model Model) toggleChatNeed(task store.Task, chat store.Chat) tea.Cmd {
+	application := model.application
+	return runOperation(func() (operationFinishedMessage, error) {
+		updated, err := application.ToggleChatNeed(task.ID, chat.ID)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		text := chat.Name + " no longer needs you"
+		if updated.NeedsMe {
+			text = chat.Name + " needs you"
+		}
+		return operationFinishedMessage{text: text, selectID: task.ID}, nil
+	})
 }
 
 // openLinkChat opens the Link chat dialog and lists candidate chats in the background.
@@ -558,9 +620,68 @@ func (model Model) formCommand(current *form) (tea.Cmd, error) {
 		return model.doneCommand(current), nil
 	case formUpdate:
 		return model.updateCommand(current)
+	case formNewChat:
+		return model.newChatCommand(current)
+	case formHandoff:
+		return model.handoffCommand(current), nil
+	case formRetireChat:
+		return model.retireChatCommand(current), nil
 	default:
 		return model.editCommand(current)
 	}
+}
+
+// newChatCommand starts a sub-chat of the task from the dialog's name and brief.
+func (model Model) newChatCommand(current *form) (tea.Cmd, error) {
+	name, brief := current.text("name"), current.text("brief")
+	if name == "" {
+		current.focusField("name")
+		return nil, errorText("give the new chat a name")
+	}
+	if brief == "" {
+		current.focusField("brief")
+		return nil, errorText("write a short brief: goal, what's done, the next action")
+	}
+	application, taskID, same := model.application, current.targetID, current.choice("where") == "same"
+	return runOperation(func() (operationFinishedMessage, error) {
+		caller, err := application.ResolveCaller("", "", taskID)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		_, message, err := application.NewChat(context.Background(), app.NewChatRequest{Caller: caller, Name: name,
+			SameWorktree: same, Brief: brief, Focus: true})
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: message, selectID: taskID}, nil
+	}), nil
+}
+
+// handoffCommand replaces the chat with a fresh one; an empty brief is written by taskdeck.
+func (model Model) handoffCommand(current *form) tea.Cmd {
+	application, taskID, chatID, brief := model.application, current.targetID, current.chatID, current.text("brief")
+	return runOperation(func() (operationFinishedMessage, error) {
+		caller, err := application.ResolveCaller(taskID+"/"+chatID, "", "")
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		_, message, err := application.Handoff(context.Background(), app.HandoffRequest{Caller: caller, Brief: brief})
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: message, selectID: taskID}, nil
+	})
+}
+
+// retireChatCommand retires the chat and closes its window or terminal.
+func (model Model) retireChatCommand(current *form) tea.Cmd {
+	application, taskID, chatID := model.application, current.targetID, current.chatID
+	return runOperation(func() (operationFinishedMessage, error) {
+		if err := application.RetireChat(context.Background(), taskID, chatID, true); err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: "retired the chat; its transcript and worktree stay", selectID: taskID}, nil
+	})
 }
 
 func (model Model) addCommand(current *form) (tea.Cmd, error) {
@@ -755,9 +876,9 @@ func (model Model) handleMouse(mouse tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return model.clickAction(action)
 		}
 	}
-	for index, ranked := range model.rows {
-		if model.zones.Get("row:" + ranked.Task.ID).InBounds(mouse) {
-			return model.clickRow(index, ranked.Task)
+	for index, row := range model.rows {
+		if model.zones.Get("row:" + row.key()).InBounds(mouse) {
+			return model.clickRow(index, row)
 		}
 	}
 	return model, nil
@@ -766,10 +887,10 @@ func (model Model) handleMouse(mouse tea.MouseMsg) (tea.Model, tea.Cmd) {
 // headerActions and cardActions are the button zones; actionKeys is the key each stands for.
 var (
 	headerActions = []string{"new", "import", "search", "ask", "clear"}
-	cardActions   = []string{"open", "update", "edit", "park", "done", "needs", "link"}
+	cardActions   = []string{"open", "update", "edit", "park", "done", "needs", "link", "chat", "handoff"}
 	actionKeys    = map[string]string{
 		"new": "a", "import": "i", "search": "/", "ask": "c", "clear": "C", "open": "enter", "update": "u", "edit": "e", "park": "p",
-		"done": "d", "needs": "n", "link": "l",
+		"done": "d", "needs": "n", "link": "l", "chat": "s", "handoff": "h",
 	}
 )
 
@@ -779,9 +900,9 @@ func (model Model) rowUnder(mouse tea.MouseMsg) string {
 	if model.form != nil {
 		return ""
 	}
-	for _, ranked := range model.rows {
-		if model.zones.Get("row:" + ranked.Task.ID).InBounds(mouse) {
-			return ranked.Task.ID
+	for _, row := range model.rows {
+		if model.zones.Get("row:" + row.key()).InBounds(mouse) {
+			return row.key()
 		}
 	}
 	return ""
@@ -794,16 +915,17 @@ func (model Model) clickAction(action string) (tea.Model, tea.Cmd) {
 	return model.runTaskAction(actionKeys[action])
 }
 
-// clickRow selects a row; clicking the selected row again, or double-clicking, opens it.
-func (model Model) clickRow(index int, task store.Task) (tea.Model, tea.Cmd) {
+// clickRow selects a row; clicking the selected row again, or double-clicking, opens it (a
+// chat row opens that chat).
+func (model Model) clickRow(index int, row homeRow) (tea.Model, tea.Cmd) {
 	now := time.Now()
-	isRepeat := task.ID == model.lastClickID && now.Sub(model.lastClickAt) < doubleClickWindow
-	wasSelected := task.ID == model.selectedID
-	model.lastClickID, model.lastClickAt = task.ID, now
+	isRepeat := row.key() == model.lastClickID && now.Sub(model.lastClickAt) < doubleClickWindow
+	wasSelected := row.key() == model.selectedID
+	model.lastClickID, model.lastClickAt = row.key(), now
 	model.searching = false
 	model.moveCursorTo(index)
 	if wasSelected || isRepeat {
-		return model.open(task)
+		return model.runTaskAction("enter")
 	}
 	return model, nil
 }
@@ -862,25 +984,55 @@ func (model *Model) moveCursorTo(index int) {
 		return
 	}
 	model.cursor = min(index, len(model.rows)-1)
-	model.selectedID = model.rows[model.cursor].Task.ID
+	model.selectedID = model.rows[model.cursor].key()
 	model.loadActivity()
 }
 
-// rebuildRows flattens the visible sections into selectable rows, keeping the cursor on the
-// same task across refreshes when it is still there.
+// homeRow is one selectable line of the list: a task, or a chat that needs the person shown
+// under its task.
+type homeRow struct {
+	Ranked store.RankedTask
+	Chat   *store.RankedChat
+}
+
+// rowIndex is the index of the row named key, or -1.
+func (model Model) rowIndex(key string) int {
+	for index, row := range model.rows {
+		if row.key() == key {
+			return index
+		}
+	}
+	return -1
+}
+
+// key names the row: the task id, or "<task id>/<chat id>" for a chat row.
+func (row homeRow) key() string {
+	if row.Chat != nil {
+		return row.Ranked.Task.ID + "/" + row.Chat.Chat.ID
+	}
+	return row.Ranked.Task.ID
+}
+
+// rebuildRows flattens the visible sections into selectable rows, each task followed by its
+// chats that need the person, keeping the cursor on the same row across refreshes when it is
+// still there (or on its task when the chat row went away).
 func (model *Model) rebuildRows() {
 	model.rows = nil
 	for _, section := range model.visibleSections() {
-		model.rows = append(model.rows, section.Tasks...)
-	}
-	model.cursor = 0
-	for index, ranked := range model.rows {
-		if ranked.Task.ID == model.selectedID {
-			model.cursor = index
+		for _, ranked := range section.Tasks {
+			model.rows = append(model.rows, homeRow{Ranked: ranked})
+			for index := range ranked.ChatRows {
+				model.rows = append(model.rows, homeRow{Ranked: ranked, Chat: &ranked.ChatRows[index]})
+			}
 		}
 	}
+	model.cursor = model.rowIndex(model.selectedID)
+	if model.cursor < 0 {
+		selectedTask, _, _ := strings.Cut(model.selectedID, "/")
+		model.cursor = max(0, model.rowIndex(selectedTask))
+	}
 	if len(model.rows) > 0 {
-		model.selectedID = model.rows[model.cursor].Task.ID
+		model.selectedID = model.rows[model.cursor].key()
 	}
 	model.loadActivity()
 }
@@ -900,15 +1052,23 @@ func (model Model) selected() (store.Task, bool) {
 	if len(model.rows) == 0 {
 		return store.Task{}, false
 	}
-	return model.rows[model.cursor].Task, true
+	return model.rows[model.cursor].Ranked.Task, true
 }
 
-// cardRanked is the task the card shows: the hovered row while the pointer is over one,
-// else the selection.
+// selectedChat is the chat of the selected row, when it is a chat row.
+func (model Model) selectedChat() (store.Chat, bool) {
+	if len(model.rows) == 0 || model.rows[model.cursor].Chat == nil {
+		return store.Chat{}, false
+	}
+	return model.rows[model.cursor].Chat.Chat, true
+}
+
+// cardRanked is the task the card shows: the hovered row's task while the pointer is over one,
+// else the selection's.
 func (model Model) cardRanked() (store.RankedTask, bool) {
-	for _, ranked := range model.rows {
-		if model.hoverID != "" && ranked.Task.ID == model.hoverID {
-			return ranked, true
+	for _, row := range model.rows {
+		if model.hoverID != "" && row.key() == model.hoverID {
+			return row.Ranked, true
 		}
 	}
 	return model.selectedRanked()
@@ -918,7 +1078,7 @@ func (model Model) selectedRanked() (store.RankedTask, bool) {
 	if len(model.rows) == 0 {
 		return store.RankedTask{}, false
 	}
-	return model.rows[model.cursor], true
+	return model.rows[model.cursor].Ranked, true
 }
 
 // errorText is a validation message shown in a dialog.
