@@ -1,0 +1,257 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"taskdeck/internal/config"
+	"taskdeck/internal/store"
+)
+
+// Surface is where chats run and how one is brought to the front: an Orca terminal, or a
+// window of taskdeck's own tmux workspace. Holds reports whether the surface has a window or
+// terminal for the chat; IsOpen whether its agent still runs there. The rest of taskdeck is the
+// same on every surface.
+type Surface interface {
+	Name() string
+	Holds(ctx context.Context, task store.Task, chat store.Chat) bool
+	IsOpen(ctx context.Context, task store.Task, chat store.Chat) bool
+	Open(ctx context.Context, task store.Task, chat store.Chat, startCommand []string, focus bool) (OpenedChat, error)
+	Close(ctx context.Context, task store.Task, chat store.Chat) error
+}
+
+// OpenedChat says how a surface opened a chat: Description for the person, and the tmux window
+// or Orca terminal it runs in.
+type OpenedChat struct {
+	Description string
+	WindowID    string
+	Terminal    string
+}
+
+// orcaCheckInterval is how long one answer about whether Orca is running is trusted.
+const orcaCheckInterval = 30 * time.Second
+
+// orcaAvailable reports whether Orca's runtime answers, asking at most every 30 seconds.
+func (app *App) orcaAvailable(ctx context.Context) bool {
+	app.orcaCheck.mutex.Lock()
+	defer app.orcaCheck.mutex.Unlock()
+	if !app.orcaCheck.at.IsZero() && app.Now().Sub(app.orcaCheck.at) < orcaCheckInterval && app.Now().After(app.orcaCheck.at) {
+		return app.orcaCheck.up
+	}
+	app.orcaCheck.up = app.Orca.Path != "" && app.Orca.Reachable(ctx)
+	app.orcaCheck.at = app.Now()
+	return app.orcaCheck.up
+}
+
+// surfaceFor is the surface a chat runs on; a chat in Orca opens in tmux while Orca is not
+// running.
+func (app *App) surfaceFor(ctx context.Context, chat store.Chat) Surface {
+	if chat.Surface == store.SurfaceOrca && app.orcaAvailable(ctx) {
+		return orcaSurface{app: app}
+	}
+	return tmuxSurface{app: app}
+}
+
+// defaultSurface is where new chats start: the surface config.json names, or with "auto" Orca
+// when it is running and tmux otherwise.
+func (app *App) defaultSurface(ctx context.Context) Surface {
+	switch app.Config.Surface {
+	case config.SurfaceTmux:
+		return tmuxSurface{app: app}
+	default:
+		if app.orcaAvailable(ctx) {
+			return orcaSurface{app: app}
+		}
+		return tmuxSurface{app: app}
+	}
+}
+
+// surfaceProblem is the BROKEN-line note when config.json asks for Orca and Orca is not running.
+func (app *App) surfaceProblem(ctx context.Context) string {
+	if app.Config.Surface == config.SurfaceOrca && !app.orcaAvailable(ctx) {
+		return "Orca not reachable; using tmux"
+	}
+	return ""
+}
+
+// chatWindowTitle names a chat's window or terminal: the task's title for its main chat, and
+// "<task> · <chat>" for the others.
+func chatWindowTitle(task store.Task, chat store.Chat) string {
+	if chat.Main || chat.Name == "" {
+		return task.Title
+	}
+	return task.Title + " · " + chat.Name
+}
+
+// chatCommand is what brings the chat back: its agent resuming the chat's session, or, when the
+// session left no transcript, a new session in the chat seeded with the brief.
+func (app *App) chatCommand(task store.Task, chat *store.Chat) ([]string, string, error) {
+	agent, err := app.agentFor(chat.Agent)
+	if err != nil {
+		return nil, "", err
+	}
+	session := app.describeSession(task, linkFromChat(*chat))
+	if session.hasTranscript {
+		return WithChatEnvironment(task.ID, chat.ID, agent.ResumeCommand(chat.SessionID)),
+			agent.Kind() + " --resume " + shortSessionID(chat.SessionID), nil
+	}
+	prompt := app.seedPrompt(task, session)
+	if chat.SessionID != "" {
+		chat.PreviousSessions = append(chat.PreviousSessions, chat.SessionID)
+	}
+	chat.SessionID = NewSessionID()
+	return WithChatEnvironment(task.ID, chat.ID, agent.StartCommand(chat.SessionID, prompt)),
+		"new " + agent.Kind() + " session seeded with the brief", nil
+}
+
+// OpenChat brings one chat of a task to the front on its surface, resuming it when it is not
+// running there. It refuses a chat whose session runs somewhere else (another terminal, a
+// background session), since two agents writing one session would corrupt it. Opening a chat
+// unparks its task and clears a passed wake time.
+func (app *App) OpenChat(ctx context.Context, taskID, chatID string, focus bool) (ResumeResult, error) {
+	task, chat, err := app.chatByID(taskID, chatID)
+	if err != nil {
+		return ResumeResult{}, err
+	}
+	if chat.Retired {
+		return ResumeResult{}, fmt.Errorf("%q is retired; restore it first", chat.Name)
+	}
+	surface := app.surfaceFor(ctx, chat)
+	if !surface.IsOpen(ctx, task, chat) && app.chatRunsElsewhere(ctx, task, chat, surface.Holds(ctx, task, chat)) {
+		return ResumeResult{}, fmt.Errorf("%s's chat %q is open outside this workspace (another terminal or "+
+			"Orca); finish or close it there first, then open it here", task.Title, chat.Name)
+	}
+	command, started, err := app.chatCommand(task, &chat)
+	if err != nil {
+		return ResumeResult{}, err
+	}
+	opened, err := surface.Open(ctx, task, chat, command, focus)
+	if err != nil {
+		return ResumeResult{}, err
+	}
+	if opened.Terminal != "" {
+		chat.OrcaTerminal = opened.Terminal
+	}
+	if err := app.saveChat(task.ID, chat); err != nil {
+		return ResumeResult{}, err
+	}
+	description := started
+	if opened.Description == "existing window" || opened.Description == "existing Orca terminal" {
+		description = opened.Description
+	}
+	return app.finishOpening(ctx, task, chat, surface, opened, description)
+}
+
+// finishOpening unparks the task and reports where the chat is.
+func (app *App) finishOpening(_ context.Context, task store.Task, chat store.Chat, surface Surface, opened OpenedChat,
+	description string) (ResumeResult, error) {
+	now := app.Now()
+	if task.WakeAt != nil && !task.WakeAt.After(now) {
+		task.WakeAt = nil
+	}
+	task.Parked = false
+	task.LastTouched = now
+	if err := app.Store.Save(&task); err != nil {
+		return ResumeResult{}, err
+	}
+	app.logEvent(task.ID, "open_chat", map[string]any{"chat": chat.ID, "surface": surface.Name(), "started": description})
+	result := ResumeResult{Task: &task, WindowID: opened.WindowID, Started: description,
+		Message: fmt.Sprintf("opened %s (%s)", chatWindowTitle(task, chat), description)}
+	if surface.Name() == store.SurfaceTmux && !app.Tmux.Inside() {
+		result.AttachCommand = app.Tmux.AttachCommand()
+		result.Message = fmt.Sprintf("Not inside tmux. %s is ready in window %s:%s; run: %s",
+			chatWindowTitle(task, chat), app.Config.TmuxSession, task.ID, result.AttachCommand)
+	}
+	return result, nil
+}
+
+// chatRunsElsewhere reports whether a process carries the chat's session, or, when taskdeck has
+// no window for the chat, its transcript was written moments ago. A chat that just exited in its
+// own window also has a fresh transcript, so that alone does not count there.
+func (app *App) chatRunsElsewhere(ctx context.Context, task store.Task, chat store.Chat, surfaceHoldsIt bool) bool {
+	if chat.SessionID == "" {
+		return false
+	}
+	if app.isSessionRunning(ctx, chat.SessionID) {
+		return true
+	}
+	session := app.describeSession(task, linkFromChat(chat))
+	return !surfaceHoldsIt && session.hasTranscript && app.isTranscriptRecent(session.transcriptPath)
+}
+
+// startChat saves a new chat (giving it a session id when it has none) and starts its agent on
+// its surface with firstPrompt.
+func (app *App) startChat(ctx context.Context, task store.Task, chat store.Chat, firstPrompt string, focus bool) (store.Chat, OpenedChat, error) {
+	agent, err := app.agentFor(chat.Agent)
+	if err != nil {
+		return chat, OpenedChat{}, err
+	}
+	if chat.SessionID == "" {
+		chat.SessionID = NewSessionID()
+	}
+	if chat.ID == "" {
+		if chat, err = app.addChat(task.ID, chat); err != nil {
+			return chat, OpenedChat{}, err
+		}
+	} else if err := app.saveChat(task.ID, chat); err != nil {
+		return chat, OpenedChat{}, err
+	}
+	surface := app.surfaceFor(ctx, chat)
+	opened, err := surface.Open(ctx, task, chat, WithChatEnvironment(task.ID, chat.ID,
+		agent.StartCommand(chat.SessionID, firstPrompt)), focus)
+	if err != nil {
+		return chat, opened, err
+	}
+	if opened.Terminal != "" {
+		chat.OrcaTerminal = opened.Terminal
+		if err := app.saveChat(task.ID, chat); err != nil {
+			return chat, opened, err
+		}
+	}
+	app.logEvent(task.ID, "chat_started", map[string]any{"chat": chat.ID, "surface": surface.Name(),
+		"session_id": chat.SessionID})
+	return chat, opened, nil
+}
+
+// OpenPickedChat opens a chat the person picked from the list: one of the task's chats is
+// opened; any other chat is first filed under the task as a sub-chat.
+func (app *App) OpenPickedChat(ctx context.Context, taskID, sessionID string) (ResumeResult, error) {
+	info, found := app.refreshedChatIndex().Get(sessionID)
+	if !found {
+		return ResumeResult{}, errors.New("that chat is no longer on disk")
+	}
+	if err := app.linkChat(taskID, info, "picked"); err != nil {
+		return ResumeResult{}, err
+	}
+	chats, err := app.loadChats(taskID)
+	if err != nil {
+		return ResumeResult{}, err
+	}
+	for _, chat := range chats {
+		if chat.SessionID == sessionID {
+			if chat.Retired {
+				if err := app.RestoreChat(taskID, chat.ID); err != nil {
+					return ResumeResult{}, err
+				}
+			}
+			return app.OpenChat(ctx, taskID, chat.ID, true)
+		}
+	}
+	return ResumeResult{}, errors.New("that chat could not be filed under the task")
+}
+
+// RestoreChat brings a retired chat back to the task's live chats; it does not make it main.
+func (app *App) RestoreChat(taskID, chatID string) error {
+	_, chat, err := app.chatByID(taskID, chatID)
+	if err != nil {
+		return err
+	}
+	chat.Retired, chat.RetiredAt = false, nil
+	if err := app.saveChat(taskID, chat); err != nil {
+		return err
+	}
+	app.logEvent(taskID, "chat_restored", map[string]any{"chat": chatID})
+	return nil
+}

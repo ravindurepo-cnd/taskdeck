@@ -22,6 +22,7 @@ const (
 	KindOption      = "@taskdeck_kind"
 	HomeOption      = "@taskdeck_home"
 	AssistantOption = "@taskdeck_assistant"
+	ChatOption      = "@taskdeck_chat"
 )
 
 // windowNameLimit keeps long task titles from crowding the status bar.
@@ -38,6 +39,7 @@ type Client struct {
 // WindowSpec describes a task window to open.
 type WindowSpec struct {
 	TaskID  string
+	ChatID  string
 	Title   string
 	Kind    string
 	Dir     string
@@ -103,6 +105,7 @@ type window struct {
 	id     string
 	name   string
 	taskID string
+	chatID string
 	isHome bool
 }
 
@@ -111,7 +114,7 @@ func (client Client) listWindows(ctx context.Context) ([]window, error) {
 		return nil, nil
 	}
 	output, err := client.run(ctx, "list-windows", "-t", client.sessionTarget(),
-		"-F", "#{window_id}\t#{window_name}\t#{"+TaskOption+"}\t#{"+HomeOption+"}")
+		"-F", "#{window_id}\t#{window_name}\t#{"+TaskOption+"}\t#{"+HomeOption+"}\t#{"+ChatOption+"}")
 	if err != nil {
 		return nil, err
 	}
@@ -121,11 +124,11 @@ func (client Client) listWindows(ctx context.Context) ([]window, error) {
 		if len(fields) < 2 || fields[0] == "" {
 			continue
 		}
-		for len(fields) < 4 {
+		for len(fields) < 5 {
 			fields = append(fields, "")
 		}
 		windows = append(windows, window{id: fields[0], name: fields[1], taskID: fields[2],
-			isHome: fields[3] == "1"})
+			isHome: fields[3] == "1", chatID: fields[4]})
 	}
 	return windows, nil
 }
@@ -139,6 +142,26 @@ func (client Client) FindWindow(ctx context.Context, taskID string) (string, boo
 	}
 	for _, candidate := range windows {
 		if candidate.taskID == taskID || candidate.name == taskID {
+			return candidate.id, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// FindChatWindow returns the id of a chat's window when it exists. A task window from before
+// windows were tagged with their chat counts as the main chat's.
+func (client Client) FindChatWindow(ctx context.Context, taskID, chatID string, isMain bool) (string, bool, error) {
+	windows, err := client.listWindows(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	for _, candidate := range windows {
+		if candidate.taskID == taskID && candidate.chatID == chatID {
+			return candidate.id, true, nil
+		}
+	}
+	for _, candidate := range windows {
+		if isMain && candidate.chatID == "" && (candidate.taskID == taskID || candidate.name == taskID) {
 			return candidate.id, true, nil
 		}
 	}
@@ -188,8 +211,11 @@ func (client Client) OpenWindow(ctx context.Context, spec WindowSpec) (string, e
 		return "", err
 	}
 	windowID := strings.TrimSpace(output)
-	return windowID, client.tagWindow(ctx, windowID, map[string]string{
-		TaskOption: spec.TaskID, KindOption: spec.Kind})
+	options := map[string]string{TaskOption: spec.TaskID, KindOption: spec.Kind}
+	if spec.ChatID != "" {
+		options[ChatOption] = spec.ChatID
+	}
+	return windowID, client.tagWindow(ctx, windowID, options)
 }
 
 func windowName(spec WindowSpec) string {
@@ -207,7 +233,7 @@ func (client Client) tagWindow(ctx context.Context, windowID string, options map
 	if !strings.HasPrefix(windowID, "@") {
 		return errors.New("tmux did not report the new window's id")
 	}
-	for _, name := range []string{TaskOption, KindOption, HomeOption} {
+	for _, name := range []string{TaskOption, KindOption, HomeOption, ChatOption} {
 		value, ok := options[name]
 		if !ok {
 			continue

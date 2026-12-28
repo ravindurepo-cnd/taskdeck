@@ -13,9 +13,6 @@ import (
 	"taskdeck/internal/store"
 )
 
-// DefaultOrcaPath is where Orca installs its command-line tool on macOS.
-const DefaultOrcaPath = "/Applications/Orca.app/Contents/Resources/bin/orca"
-
 // ChatState is a chat's state as an agent tool reports it, and which source said so.
 type ChatState struct {
 	State      string

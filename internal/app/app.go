@@ -43,6 +43,14 @@ type App struct {
 	chatIndex          *claude.ChatIndex
 	chatIndexOnce      sync.Once
 	summaryJobs        summaryWork
+	orcaCheck          orcaAvailability
+}
+
+// orcaAvailability remembers the last answer about whether Orca is running.
+type orcaAvailability struct {
+	mutex sync.Mutex
+	at    time.Time
+	up    bool
 }
 
 // Open prepares the taskdeck root and loads config.json. A config.json that cannot be read
@@ -76,7 +84,7 @@ func Open() (*App, error) {
 		summaries:          newSummaryCache(),
 	}
 	application.Notify = NotifyWithOsascript(application.Runner)
-	application.Orca = orca.Client{Runner: application.Runner, Path: DefaultOrcaPath}
+	application.Orca = orca.Client{Runner: application.Runner, Path: settings.OrcaBin}
 	application.Tmux = tmux.Client{
 		Runner:  application.Runner,
 		Socket:  settings.TmuxSession,
@@ -139,6 +147,9 @@ func (app *App) LoadBoard() (Board, error) {
 	}
 	if app.ConfigProblem != "" {
 		board.Problems = append(board.Problems, app.ConfigProblem+" (using defaults)")
+	}
+	if problem := app.surfaceProblem(context.Background()); problem != "" {
+		board.Problems = append(board.Problems, problem)
 	}
 	for _, task := range tasks {
 		if _, unreadable := board.Notes[task.ID]; unreadable {

@@ -35,12 +35,38 @@ type windowPlan struct {
 	resumedSession string
 }
 
-// Resume brings a task back: it clears a passed wake time, opens the task's tmux window (or
-// selects it when it is already open) and unparks the task. Outside tmux the window is still
-// prepared, and the result carries the command that shows it. It refuses to start a chat in
-// a folder where claude is already running (another terminal, or an older taskdeck), since
-// two agents writing one session would corrupt it.
+// Resume brings a task back. A code task opens its main chat on the chat's surface (a code task
+// with a folder but no chat yet gets a main chat started there); any other task opens its tmux
+// window, a shell in its folder.
 func (app *App) Resume(ctx context.Context, id string) (ResumeResult, error) {
+	task, err := app.Store.Load(id)
+	if err != nil {
+		return ResumeResult{}, err
+	}
+	if task.Kind == store.KindCode {
+		chats, err := app.loadChats(task.ID)
+		if err != nil {
+			return ResumeResult{}, err
+		}
+		if main, found := store.MainChat(chats); found {
+			return app.OpenChat(ctx, task.ID, main.ID, true)
+		}
+		if len(store.LiveChats(chats)) == 0 && task.WorkDir() != "" {
+			chat, opened, err := app.startChat(ctx, *task, store.Chat{Name: "main", Directory: task.WorkDir(),
+				Surface: app.defaultSurface(ctx).Name(), State: store.ChatIdle, LastActivity: app.Now()}, "", true)
+			if err != nil {
+				return ResumeResult{}, err
+			}
+			return app.finishOpening(ctx, *task, chat, app.surfaceFor(ctx, chat), opened, "new chat")
+		}
+	}
+	return app.resumeTaskWindow(ctx, id)
+}
+
+// resumeTaskWindow opens a task's tmux window (or selects it when it is already open), clears a
+// passed wake time and unparks the task. Outside tmux the window is still prepared, and the
+// result carries the command that shows it.
+func (app *App) resumeTaskWindow(ctx context.Context, id string) (ResumeResult, error) {
 	task, err := app.Store.Load(id)
 	if err != nil {
 		return ResumeResult{}, err

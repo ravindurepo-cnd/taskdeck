@@ -15,16 +15,34 @@ import (
 )
 
 // fakeTmuxServer answers tmux commands like a server holding the given windows; new windows
-// get the next @N.
+// get the next @N. windows maps a task id to a window made before chats were tagged; tagged
+// windows record the task and chat each window was set to.
 type fakeTmuxServer struct {
 	sessionExists bool
 	windows       map[string]string
+	tagged        []fakeTaggedWindow
 	nextWindow    int
 	failNewWindow bool
 }
 
+type fakeTaggedWindow struct {
+	id     string
+	taskID string
+	chatID string
+}
+
 func newFakeTmuxServer() *fakeTmuxServer {
 	return &fakeTmuxServer{windows: map[string]string{}, nextWindow: 1}
+}
+
+func (server *fakeTmuxServer) taggedWindow(windowID string) *fakeTaggedWindow {
+	for index := range server.tagged {
+		if server.tagged[index].id == windowID {
+			return &server.tagged[index]
+		}
+	}
+	server.tagged = append(server.tagged, fakeTaggedWindow{id: windowID})
+	return &server.tagged[len(server.tagged)-1]
 }
 
 func (server *fakeTmuxServer) respond(command runner.Command) (string, error) {
@@ -39,8 +57,15 @@ func (server *fakeTmuxServer) respond(command runner.Command) (string, error) {
 		}
 	case "list-windows":
 		var lines []string
+		listed := map[string]bool{}
+		for _, window := range server.tagged {
+			lines = append(lines, window.id+"\tTitle\t"+window.taskID+"\t\t"+window.chatID)
+			listed[window.id] = true
+		}
 		for taskID, windowID := range server.windows {
-			lines = append(lines, windowID+"\tTitle\t"+taskID+"\t")
+			if !listed[windowID] {
+				lines = append(lines, windowID+"\tTitle\t"+taskID+"\t")
+			}
 		}
 		return strings.Join(lines, "\n") + "\n", nil
 	case "new-session", "new-window":
@@ -54,6 +79,10 @@ func (server *fakeTmuxServer) respond(command runner.Command) (string, error) {
 	case "set-option":
 		if len(arguments) == 5 && arguments[3] == "@taskdeck_id" {
 			server.windows[arguments[4]] = arguments[2]
+			server.taggedWindow(arguments[2]).taskID = arguments[4]
+		}
+		if len(arguments) == 5 && arguments[3] == "@taskdeck_chat" {
+			server.taggedWindow(arguments[2]).chatID = arguments[4]
 		}
 	}
 	return "", nil

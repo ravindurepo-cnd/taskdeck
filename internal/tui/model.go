@@ -330,7 +330,7 @@ func (model Model) submitLinkChat(current *form) (tea.Model, tea.Cmd) {
 	application := model.application
 	targetID := current.targetID
 	return model, runOperation(func() (operationFinishedMessage, error) {
-		result, err := application.OpenChat(context.Background(), targetID, item.value)
+		result, err := application.OpenPickedChat(context.Background(), targetID, item.value)
 		if err != nil {
 			return operationFinishedMessage{}, err
 		}

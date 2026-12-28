@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sort"
 	"time"
 
@@ -105,57 +104,4 @@ func (app *App) ChatsForTask(taskID string) ([]ChatChoice, error) {
 	})
 	others, err := app.ChatsToLink(taskID)
 	return append(linked, others...), err
-}
-
-// OpenChat makes the chosen chat the task's chat, linking it first if needed, and opens it.
-// When the task's window already runs another chat, that chat is replaced, unless its agent
-// is working.
-func (app *App) OpenChat(ctx context.Context, taskID, sessionID string) (ResumeResult, error) {
-	task, err := app.Store.Load(taskID)
-	if err != nil {
-		return ResumeResult{}, err
-	}
-	chat, found := app.refreshedChatIndex().Get(sessionID)
-	if !found {
-		return ResumeResult{}, errors.New("that chat is no longer on disk")
-	}
-	if err := app.linkChat(task.ID, chat, "picked"); err != nil {
-		return ResumeResult{}, err
-	}
-	previous, hadPrevious := app.currentSession(*task)
-	if err := app.makeMainChat(task.ID, sessionID); err != nil {
-		return ResumeResult{}, err
-	}
-	windowID, hasWindow, err := app.Tmux.FindWindow(ctx, task.ID)
-	if err != nil {
-		return ResumeResult{}, err
-	}
-	isSwitching := hasWindow && (!hadPrevious || previous.link.SessionID != sessionID)
-	if !isSwitching || app.chatHasEnded(ctx, *task, windowID) {
-		return app.Resume(ctx, task.ID)
-	}
-	if hadPrevious && previous.chat.State == store.ChatWorking {
-		return ResumeResult{}, errors.New("the agent in this task's window is still working; let it finish " +
-			"(or /exit it), then pick the chat again")
-	}
-	plan := app.planWindow(*task)
-	if app.chatOpenElsewhere(ctx, plan) {
-		return ResumeResult{}, fmt.Errorf("that chat is open outside this workspace; close it there first")
-	}
-	if err := app.Tmux.RespawnWindow(ctx, windowID, plan.dir, plan.command); err != nil {
-		return ResumeResult{}, err
-	}
-	return app.Resume(ctx, task.ID)
-}
-
-// makeMainChat makes the live chat running sessionID the task's main chat.
-func (app *App) makeMainChat(taskID, sessionID string) error {
-	chats, err := app.loadChats(taskID)
-	if err != nil {
-		return err
-	}
-	for index := range chats {
-		chats[index].Main = chats[index].SessionID == sessionID && !chats[index].Retired
-	}
-	return app.Store.SaveChats(taskID, chats)
 }

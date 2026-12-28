@@ -1,0 +1,83 @@
+package app
+
+import (
+	"context"
+
+	"taskdeck/internal/orca"
+	"taskdeck/internal/store"
+)
+
+// orcaSurface runs each chat in a terminal of the Orca workspace for its folder, so Orca tracks
+// its agent and Orca's phone app shows it.
+type orcaSurface struct {
+	app *App
+}
+
+func (surface orcaSurface) Name() string { return store.SurfaceOrca }
+
+// terminal finds the chat's Orca terminal: the one it was last opened in, while that terminal
+// still exists, else the only terminal running its agent when no other chat shares the folder.
+// Orca's handles change when it restarts and agents rewrite tab titles, so neither alone is
+// trusted.
+func (surface orcaSurface) terminal(ctx context.Context, task store.Task, chat store.Chat) (orca.Terminal, bool) {
+	terminals, err := surface.app.Orca.Terminals(ctx, chat.Directory)
+	if err != nil {
+		return orca.Terminal{}, false
+	}
+	for _, terminal := range terminals {
+		if chat.OrcaTerminal != "" && terminal.Handle == chat.OrcaTerminal {
+			return terminal, true
+		}
+	}
+	chats, _ := surface.app.loadChats(task.ID)
+	if liveChatsPerDirectory(chats)[comparablePath(chat.Directory)] != 1 {
+		return orca.Terminal{}, false
+	}
+	var running []orca.Terminal
+	for _, terminal := range terminals {
+		if terminal.AgentIdentity == valueOr(chat.Agent, store.AgentClaude) {
+			running = append(running, terminal)
+		}
+	}
+	if len(running) == 1 {
+		return running[0], true
+	}
+	return orca.Terminal{}, false
+}
+
+// Holds reports whether the chat has an Orca terminal; an Orca terminal goes away with its agent.
+func (surface orcaSurface) Holds(ctx context.Context, task store.Task, chat store.Chat) bool {
+	return surface.IsOpen(ctx, task, chat)
+}
+
+// IsOpen reports whether the chat's Orca terminal exists.
+func (surface orcaSurface) IsOpen(ctx context.Context, task store.Task, chat store.Chat) bool {
+	_, found := surface.terminal(ctx, task, chat)
+	return found
+}
+
+// Open brings the chat's terminal to the front, or opens a terminal in its workspace running
+// startCommand.
+func (surface orcaSurface) Open(ctx context.Context, task store.Task, chat store.Chat, startCommand []string, focus bool) (OpenedChat, error) {
+	if terminal, found := surface.terminal(ctx, task, chat); found {
+		if focus {
+			if err := surface.app.Orca.SwitchTo(ctx, terminal.Handle); err != nil {
+				return OpenedChat{}, err
+			}
+		}
+		return OpenedChat{Description: "existing Orca terminal", Terminal: terminal.Handle}, nil
+	}
+	terminal, err := surface.app.Orca.CreateTerminal(ctx, chat.Directory, chatWindowTitle(task, chat), startCommand, focus)
+	if err != nil {
+		return OpenedChat{}, err
+	}
+	return OpenedChat{Description: "new Orca terminal", Terminal: terminal.Handle}, nil
+}
+
+// Close closes the chat's terminal, stopping its agent.
+func (surface orcaSurface) Close(ctx context.Context, task store.Task, chat store.Chat) error {
+	if terminal, found := surface.terminal(ctx, task, chat); found {
+		return surface.app.Orca.CloseTerminal(ctx, terminal.Handle)
+	}
+	return nil
+}

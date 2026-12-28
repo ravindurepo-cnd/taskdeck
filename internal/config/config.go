@@ -95,7 +95,19 @@ type Config struct {
 	Notifications     *bool  `json:"notifications"`
 	AutoSummary       *bool  `json:"auto_summary"`
 	SummaryModel      string `json:"summary_model"`
+	Surface           string `json:"surface,omitempty"`
+	OrcaBin           string `json:"orca_bin,omitempty"`
 }
+
+// Surfaces config.json's surface can name; "" and "auto" use Orca when it answers.
+const (
+	SurfaceAuto = "auto"
+	SurfaceOrca = "orca"
+	SurfaceTmux = "tmux"
+)
+
+// DefaultOrcaBin is where Orca installs its command-line tool on macOS.
+const DefaultOrcaBin = "/Applications/Orca.app/Contents/Resources/bin/orca"
 
 // AutoSummaryEnabled reports whether finished agent turns and typed updates are read by the
 // summary model.
@@ -129,6 +141,8 @@ func Defaults() Config {
 		ClaudeBin:         "claude",
 		Mouse:             &enabled,
 		Notifications:     &notify,
+		Surface:           SurfaceAuto,
+		OrcaBin:           DefaultOrcaBin,
 	}
 }
 
@@ -197,6 +211,12 @@ func (config Config) fillZeroValuesWithDefaults() Config {
 	}
 	if config.SummaryModel == "" {
 		config.SummaryModel = defaults.SummaryModel
+	}
+	if config.Surface == "" {
+		config.Surface = defaults.Surface
+	}
+	if config.OrcaBin == "" {
+		config.OrcaBin = defaults.OrcaBin
 	}
 	return config
 }

@@ -9,7 +9,6 @@ import (
 
 	"taskdeck/internal/claude/claudetest"
 	"taskdeck/internal/runner"
-	"taskdeck/internal/runner/runnertest"
 	"taskdeck/internal/store"
 )
 
@@ -87,15 +86,15 @@ func TestOpenChatResumesThePickedChatEvenWhenLong(t *testing.T) {
 		}
 		return server.respond(command)
 	}
-	if _, err := application.OpenChat(context.Background(), task.ID, "older"); err != nil {
+	if _, err := application.OpenPickedChat(context.Background(), task.ID, "older"); err != nil {
 		t.Fatal(err)
 	}
 	window, _ := fakeRunnerOf(application).Find("tmux -L taskdeck new-session")
 	if !strings.HasSuffix(window.String(), "--resume older") || valueAfter(window.Arguments, "-c") != worktree {
 		t.Errorf("window = %s", window.String())
 	}
-	if main := mainChatOf(t, application, task.ID); main.SessionID != "older" {
-		t.Errorf("main chat = %+v", main)
+	if chats := chatsOf(t, application, task.ID); len(chats) != 2 {
+		t.Errorf("picking a chat of the task filed it again: %+v", chats)
 	}
 	choices, _ := application.ChatsForTask(task.ID)
 	if len(choices) < 2 || !choices[0].Linked || choices[0].Chat.SessionID != "newer" || choices[0].Current ||
@@ -112,39 +111,8 @@ func TestOpenChatRefusesAChatRunningAsABackgroundSession(t *testing.T) {
 		}
 		return newFakeTmuxServer().respond(command)
 	}
-	if _, err := application.OpenChat(context.Background(), task.ID, "newer"); err == nil ||
+	if _, err := application.OpenPickedChat(context.Background(), task.ID, "newer"); err == nil ||
 		!strings.Contains(err.Error(), "open outside this workspace") {
 		t.Errorf("err = %v", err)
-	}
-}
-
-func TestOpenChatSwitchesTheChatInAnOpenWindow(t *testing.T) {
-	for _, agentWorking := range []bool{false, true} {
-		application, task, _ := pickFixture(t)
-		if agentWorking {
-			main := mainChatOf(t, application, task.ID)
-			main.State = store.ChatWorking
-			_ = application.saveChat(task.ID, main)
-		}
-		server := newFakeTmuxServer()
-		server.sessionExists = true
-		server.windows[task.ID] = "@5"
-		fakeRunnerOf(application).Respond = func(command runner.Command) (string, error) {
-			if verb, _ := runnertest.TmuxVerb(command); command.Name == "tmux" && verb == "display-message" {
-				return "900\n", nil
-			}
-			if command.Name == "ps" {
-				return "  900     1 /bin/sh\n  901   900 /Users/me/.local/bin/claude\n", nil
-			}
-			return server.respond(command)
-		}
-		_, err := application.OpenChat(context.Background(), task.ID, "newer")
-		respawn, respawned := fakeRunnerOf(application).Find("tmux -L taskdeck respawn-pane -k -t @5")
-		switch {
-		case agentWorking && (err == nil || respawned):
-			t.Errorf("a working agent's window was replaced (err = %v)", err)
-		case !agentWorking && (err != nil || !strings.HasSuffix(respawn.String(), "--resume newer")):
-			t.Errorf("idle window not switched: err = %v, %s", err, respawn.String())
-		}
 	}
 }
