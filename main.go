@@ -26,7 +26,7 @@ const usage = `usage:
   taskdeck list                  print the ranked list as plain text
   taskdeck park <id> [--wake "12/10/26 09:00"] [--note "text"]
   taskdeck resume <id>           open or select the task's tmux window
-  taskdeck update <id> "what happened, in plain words"
+  taskdeck update [<id>] "what happened, in plain words"
         [--mine | --waiting] [--next "…"] [--check-back "thu 09:00"]
                                  without flags the words are read: whose move, what it
                                  waits on, when to check back
@@ -37,7 +37,16 @@ const usage = `usage:
                                  bring an existing git worktree in as a parked task, with
                                  its Claude Code sessions linked and a brief written
   taskdeck adopt --scan <repo>   list the repo's worktrees that are not tasks yet, then pick
-  taskdeck sync                  refresh status lines from linked sessions
+  taskdeck chat new --name "<name>" [--same-worktree] [--task <id>] --brief -|<file>
+                                 start a sub-chat of the task (from inside a chat, the
+                                 chat's task) in its own worktree, from a short brief
+  taskdeck chat list|retire <chat>|restore <chat> [--task <id>]
+  taskdeck task new --title "<title>" [--ticket KEY] [--repo <path>] [--base <branch>]
+        --brief -|<file>         start a separate ticket as its own task and chat
+  taskdeck handoff [--task <id>] [--brief -|<file>]
+                                 replace this chat with a fresh one from a brief
+  taskdeck skill install         teach agents the commands above
+  taskdeck sync                  refresh every chat from Claude Code, Orca and transcripts
   taskdeck doctor                check tmux, claude, git; report broken tasks
   taskdeck brief <id>            rewrite the task's brief.md now (park does this when due)
   taskdeck summarize <id>        re-read the task's chat now: status, next action, whose move
@@ -83,6 +92,14 @@ func run(arguments []string) int {
 		return runDone(application, rest)
 	case "adopt":
 		return runAdopt(application, rest)
+	case "chat":
+		return runChat(application, rest)
+	case "task":
+		return runTask(application, rest)
+	case "handoff":
+		return runHandoff(application, rest)
+	case "skill":
+		return runSkill(rest)
 	case "sync":
 		return runSync(application)
 	case "doctor":
@@ -138,26 +155,33 @@ func runUpdate(application *app.App, arguments []string) int {
 	if err != nil {
 		return failUsage(err.Error())
 	}
-	if len(line.positionals) != 2 {
-		return failUsage("update needs a task id and what happened")
+	idOrPrefix, words := updateTarget(line.positionals)
+	if words == "" {
+		return failUsage("update needs what happened (and a task id outside a chat)")
 	}
 	if line.switches["mine"] && line.switches["waiting"] {
 		return failUsage("use --mine or --waiting, not both")
 	}
-	id, err := application.Store.Resolve(line.positionals[0])
-	if err != nil {
+	var id string
+	if idOrPrefix == "" {
+		caller, err := resolveCaller(application, "")
+		if err != nil {
+			return fail(err)
+		}
+		id = caller.Task.ID
+	} else if id, err = application.Store.Resolve(idOrPrefix); err != nil {
 		return fail(err)
 	}
 	_, hasNext := line.values["next"]
 	if !line.switches["mine"] && !line.switches["waiting"] && !hasNext && line.values["check-back"] == "" {
-		outcome, err := application.UpdateFromWords(context.Background(), id, line.positionals[1])
+		outcome, err := application.UpdateFromWords(context.Background(), id, words)
 		if err != nil {
 			return fail(err)
 		}
 		fmt.Println(app.DescribeUpdateOutcome(outcome, application.Now()))
 		return 0
 	}
-	request := app.UpdateRequest{Text: line.positionals[1]}
+	request := app.UpdateRequest{Text: words}
 	if line.switches["mine"] {
 		request.Turn = app.TurnMine
 	}
