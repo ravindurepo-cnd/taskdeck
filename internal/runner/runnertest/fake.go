@@ -10,18 +10,23 @@ import (
 	"taskdeck/internal/runner"
 )
 
-// Fake records commands and answers them with Respond (empty output when Respond is nil).
+// Fake records commands and answers them with Respond (empty output when Respond is nil), or with
+// RespondContext when set, which can wait on the command's context like a slow program.
 type Fake struct {
-	Respond  func(command runner.Command) (string, error)
-	mutex    sync.Mutex
-	commands []runner.Command
+	Respond        func(command runner.Command) (string, error)
+	RespondContext func(ctx context.Context, command runner.Command) (string, error)
+	mutex          sync.Mutex
+	commands       []runner.Command
 }
 
-// Run records the command and returns Respond's answer.
-func (fake *Fake) Run(_ context.Context, command runner.Command) (string, error) {
+// Run records the command and returns RespondContext's or Respond's answer.
+func (fake *Fake) Run(ctx context.Context, command runner.Command) (string, error) {
 	fake.mutex.Lock()
 	fake.commands = append(fake.commands, command)
 	fake.mutex.Unlock()
+	if fake.RespondContext != nil {
+		return fake.RespondContext(ctx, command)
+	}
 	if fake.Respond == nil {
 		return "", nil
 	}

@@ -101,8 +101,5 @@ func firstLine(text string) string {
 }
 
 func writeFileAtomically(path, content string) error {
-	if err := os.WriteFile(path+".tmp", []byte(content), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
+	return store.WriteFileAtomically(path, []byte(content))
 }

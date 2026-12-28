@@ -425,7 +425,7 @@ func (model Model) cardSections(ranked store.RankedTask, innerWidth int, level c
 	if recent := model.renderRecent(innerWidth); recent != "" && task.ID == model.selectedID && level < cardNoRecent {
 		sections = append(sections, recent)
 	}
-	main, more := model.cardButtons(task)
+	main, more := model.cardButtons(ranked)
 	buttons := lipgloss.JoinVertical(lipgloss.Left, flowButtons(main, innerWidth), flowButtons(more, innerWidth))
 	if level >= cardOneButtonRow {
 		buttons = flowButtons(main, innerWidth)
@@ -491,7 +491,8 @@ func (model Model) renderRecent(innerWidth int) string {
 
 // cardButtons lists the actions on a task in two rows: the main ones (the primary is what
 // Enter does) and the housekeeping ones.
-func (model Model) cardButtons(task store.Task) ([]string, []string) {
+func (model Model) cardButtons(ranked store.RankedTask) ([]string, []string) {
+	task := ranked.Task
 	needsLabel := "⚑ Needs me"
 	if task.NeedsMe {
 		needsLabel = "⚑ Unflag"
@@ -509,7 +510,11 @@ func (model Model) cardButtons(task store.Task) ([]string, []string) {
 	more := []button{{"edit", "✐ Details", buttonSecondary}, {"park", "⏸ Park", buttonSecondary},
 		{"done", "✓ Done", buttonSecondary}, {"link", "☰ Chats", buttonSecondary}}
 	if task.Kind == store.KindCode {
-		more = append(more, button{"handoff", "⇢ Handoff", buttonSecondary})
+		handoffLabel := "⇢ Handoff"
+		if model.handoffSuggested(ranked) {
+			handoffLabel = "⇢ Handoff (suggested)"
+		}
+		more = append(more, button{"handoff", handoffLabel, buttonSecondary})
 	}
 	render := func(buttons []button) []string {
 		var rendered []string
@@ -519,6 +524,20 @@ func (model Model) cardButtons(task store.Task) ([]string, []string) {
 		return rendered
 	}
 	return render(main), render(more)
+}
+
+// handoffSuggested reports whether the chat h would hand off (the selected chat row's chat, else
+// the task's main chat) has grown long or old enough to start fresh.
+func (model Model) handoffSuggested(ranked store.RankedTask) bool {
+	chat, isChatRow := model.selectedChat()
+	if !isChatRow || model.rows[model.cursor].Ranked.Task.ID != ranked.Task.ID {
+		main, found := store.MainChat(ranked.Chats)
+		if !found {
+			return false
+		}
+		chat = main
+	}
+	return model.application.HandoffSuggested(ranked.Task, chat)
 }
 
 func cardField(label, value string, innerWidth int) string {

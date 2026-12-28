@@ -19,40 +19,45 @@ type chatSyncOutcome struct {
 	changed      bool
 	finishedTurn bool
 	nowWaiting   bool
+	newlyNeeds   bool
 }
 
-// syncTaskChats brings every live chat of a task up to date: sessions started in its folders,
-// each chat's state and activity, and finished turns. chats.json is written only when a chat
-// changed, task.json only when a chat's new need unparked the task; a task whose chats cannot
-// be read is left alone.
+// syncTaskChats brings every live chat of a task up to date under the task's lock: sessions
+// started in its folders, each chat's state and activity, and finished turns. chats.json is
+// written only when a chat changed, task.json only when a chat's new need unparks the task; a
+// task whose chats cannot be read is left alone.
 func (app *App) syncTaskChats(task *store.Task, snapshot stateSnapshot) (changed bool, finished, waiting []ChatTurn) {
-	chats, err := app.loadChats(task.ID)
+	newlyNeeds := false
+	err := app.updateChats(task.ID, func(chats []store.Chat) ([]store.Chat, error) {
+		chats, discovered := app.discoverChats(*task, chats)
+		counts := liveChatsPerDirectory(chats)
+		for index := range chats {
+			if chats[index].Retired {
+				continue
+			}
+			outcome := app.syncChat(*task, &chats[index], snapshot, counts[comparablePath(chats[index].Directory)])
+			changed = changed || outcome.changed
+			newlyNeeds = newlyNeeds || outcome.newlyNeeds
+			if outcome.finishedTurn {
+				finished = append(finished, ChatTurn{Chat: chats[index]})
+			}
+			if outcome.nowWaiting {
+				waiting = append(waiting, ChatTurn{Chat: chats[index]})
+			}
+		}
+		changed = changed || discovered > 0
+		if !changed {
+			return nil, store.ErrNoChange
+		}
+		return chats, nil
+	})
 	if err != nil {
 		return false, nil, nil
 	}
-	chats, discovered := app.discoverChats(*task, chats)
-	counts := liveChatsPerDirectory(chats)
-	wasParked := task.Parked
-	for index := range chats {
-		if chats[index].Retired {
-			continue
+	if newlyNeeds && task.Parked {
+		if updated, unparkErr := app.unparkTask(task.ID); unparkErr == nil {
+			*task = *updated
 		}
-		outcome := app.syncChat(task, &chats[index], snapshot, counts[comparablePath(chats[index].Directory)])
-		changed = changed || outcome.changed
-		if outcome.finishedTurn {
-			finished = append(finished, ChatTurn{Task: *task, Chat: chats[index]})
-		}
-		if outcome.nowWaiting {
-			waiting = append(waiting, ChatTurn{Task: *task, Chat: chats[index]})
-		}
-	}
-	if changed || discovered > 0 {
-		if err := app.Store.SaveChats(task.ID, chats); err != nil {
-			return false, nil, nil
-		}
-	}
-	if task.Parked != wasParked {
-		_ = app.Store.Save(task)
 	}
 	for index := range finished {
 		finished[index].Task = *task
@@ -60,7 +65,7 @@ func (app *App) syncTaskChats(task *store.Task, snapshot stateSnapshot) (changed
 	for index := range waiting {
 		waiting[index].Task = *task
 	}
-	return changed || discovered > 0, finished, waiting
+	return changed, finished, waiting
 }
 
 // syncChat records what the agent tool says about one chat, and takes the agent's latest
@@ -68,9 +73,9 @@ func (app *App) syncTaskChats(task *store.Task, snapshot stateSnapshot) (changed
 // again) clears its need; a block makes it need the person. A turn that ended after the last
 // reading is reported once, with the agent's last message as a first status; with readings
 // turned off it is the person's move straight away.
-func (app *App) syncChat(task *store.Task, chat *store.Chat, snapshot stateSnapshot, liveInDirectory int) chatSyncOutcome {
+func (app *App) syncChat(task store.Task, chat *store.Chat, snapshot stateSnapshot, liveInDirectory int) chatSyncOutcome {
 	now := app.Now()
-	session := app.describeSession(*task, linkFromChat(*chat))
+	session := app.describeSession(task, linkFromChat(*chat))
 	state := snapshot.stateOf(*chat, liveInDirectory, session.summary, session.hasTranscript, now)
 	var outcome chatSyncOutcome
 	if state.State != chat.State || state.WaitingFor != chat.WaitingFor {
@@ -84,7 +89,7 @@ func (app *App) syncChat(task *store.Task, chat *store.Chat, snapshot stateSnaps
 			if session.hasTranscript {
 				chat.StatusLine = valueOr(StatusLineFrom(session.summary.LastAgentText), chat.StatusLine)
 			}
-			app.setChatNeed(task, chat, true)
+			outcome.newlyNeeds = app.setChatNeed(task.ID, chat, true)
 		}
 	}
 	if !session.hasTranscript {
@@ -103,21 +108,23 @@ func (app *App) syncChat(task *store.Task, chat *store.Chat, snapshot stateSnaps
 		app.logEvent(task.ID, "sync", map[string]any{"chat": chat.ID, "status": chat.StatusLine,
 			"agent": chat.State, "session_id": chat.SessionID})
 		if !app.Config.AutoSummaryEnabled() && !chat.NeedsMe {
-			app.setChatNeed(task, chat, true)
+			outcome.newlyNeeds = app.setChatNeed(task.ID, chat, true) || outcome.newlyNeeds
 			outcome.nowWaiting = true
 		}
 	}
 	return outcome
 }
 
-// setChatNeed is the one place a chat starts or stops needing the person. A chat that newly
-// needs them unparks its task, as a finished agent turn always has.
-func (app *App) setChatNeed(task *store.Task, chat *store.Chat, needs bool) {
-	if needs && !chat.NeedsMe {
-		task.Parked = false
-		app.logEvent(task.ID, "chat_needs_you", map[string]any{"chat": chat.ID})
+// setChatNeed is the one place a chat starts or stops needing the person. It reports whether
+// the chat newly needs them, which unparks its task (see unparkTask), as a finished agent turn
+// always has.
+func (app *App) setChatNeed(taskID string, chat *store.Chat, needs bool) bool {
+	newly := needs && !chat.NeedsMe
+	if newly {
+		app.logEvent(taskID, "chat_needs_you", map[string]any{"chat": chat.ID})
 	}
 	chat.NeedsMe = needs
+	return newly
 }
 
 // discoverChats finds sessions started in the task's folders that no chat knows yet. A session

@@ -51,11 +51,13 @@ func (cache *summaryCache) read(path string) (claude.Summary, error) {
 
 // RefreshHome is one home-screen refresh: sync chats, read finished turns, alert about what
 // newly needs the person, write task status into Orca, update the status bar's count, and load
-// the board. Only the process holding the background work does more than load the board.
+// the board. Only the process holding the background work does more than load the board, and a
+// refresh asked for while one is running only loads the board.
 func (app *App) RefreshHome(ctx context.Context) (Board, error) {
-	if !app.holdBackgroundWork() {
+	if !app.holdBackgroundWork() || !app.refreshing.CompareAndSwap(false, true) {
 		return app.LoadBoard()
 	}
+	defer app.refreshing.Store(false)
 	result, syncErr := app.Sync()
 	if app.Config.AutoSummaryEnabled() && len(result.FinishedTurns) > 0 {
 		app.summarizeTurnsInBackground(ctx, result.FinishedTurns)
@@ -69,7 +71,7 @@ func (app *App) RefreshHome(ctx context.Context) (Board, error) {
 		board.Problems = append(board.Problems, "sync: "+syncErr.Error())
 	}
 	if app.Config.NotificationsEnabled() {
-		app.sendNotifications(ctx, app.pendingNotifications(result, board))
+		app.sendNotifications(ctx, app.pendingNotifications(ctx, result, board))
 	}
 	for _, section := range board.Sections {
 		for _, ranked := range section.Tasks {
@@ -99,12 +101,12 @@ func NeedsYouText(board Board) string {
 
 // pendingNotifications are the chats that became the person's move without a reading, the
 // tasks whose wake time has passed, and the chats whose own check-back time has passed. Keys
-// name the exact turn or time, so each is sent once. Chats in Orca get no "your move" alert:
-// Orca sends its own, to the desktop and the phone.
-func (app *App) pendingNotifications(result SyncResult, board Board) []Notification {
+// name the exact turn or time, so each is sent once. Chats running in Orca get no "your move"
+// alert while Orca is up: Orca sends its own, to the desktop and the phone.
+func (app *App) pendingNotifications(ctx context.Context, result SyncResult, board Board) []Notification {
 	var notifications []Notification
 	for _, turn := range result.NowWaiting {
-		if turn.Chat.Surface != store.SurfaceOrca {
+		if !app.alertsComeFromOrca(ctx, turn.Chat) {
 			notifications = append(notifications, app.waitingNotification(turn))
 		}
 	}

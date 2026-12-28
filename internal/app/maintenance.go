@@ -75,15 +75,28 @@ func (app *App) Sync() (SyncResult, error) {
 	return result, nil
 }
 
-// ToggleNeedsMe flips the needs-me flag, for when the user says a task is blocked on them.
+// ToggleNeedsMe flips the needs-me flag, for when the user says a task is blocked on them. When
+// the task's one live chat needs them, the task row stands for that chat, so it clears the
+// chat's need instead (and the task's flag with it).
 func (app *App) ToggleNeedsMe(id string) (*store.Task, error) {
-	task, err := app.Store.Load(id)
-	if err != nil {
-		return nil, err
+	now := app.Now()
+	chats, _ := app.loadChats(id)
+	live := store.LiveChats(chats)
+	clearing := len(live) == 1 && store.ChatNeedsPerson(live[0], now)
+	if clearing {
+		if _, err := app.changeChat(id, live[0].ID, func(chat *store.Chat) error {
+			clearChatNeed(chat, now)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
 	}
-	task.NeedsMe = !task.NeedsMe
-	task.LastTouched = app.Now()
-	if err := app.Store.Save(task); err != nil {
+	task, err := app.Store.UpdateTask(id, func(task *store.Task) error {
+		task.NeedsMe = !task.NeedsMe && !clearing
+		task.LastTouched = now
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	app.logEvent(task.ID, "needs_me", map[string]any{"needs_me": task.NeedsMe})

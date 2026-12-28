@@ -665,7 +665,8 @@ func (model Model) handoffCommand(current *form) tea.Cmd {
 		if err != nil {
 			return operationFinishedMessage{}, err
 		}
-		_, message, err := application.Handoff(context.Background(), app.HandoffRequest{Caller: caller, Brief: brief})
+		_, message, err := application.Handoff(context.Background(), app.HandoffRequest{Caller: caller, Brief: brief,
+			CloseOldChat: true})
 		if err != nil {
 			return operationFinishedMessage{}, err
 		}

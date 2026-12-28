@@ -211,8 +211,7 @@ func runHandoff(application *app.App, arguments []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	fromAgent := os.Getenv(app.ChatEnvironmentVariable) == caller.Task.ID+"/"+caller.Chat.ID
-	_, message, err := application.Handoff(context.Background(), app.HandoffRequest{Caller: caller, Brief: brief, FromAgent: fromAgent})
+	_, message, err := application.Handoff(context.Background(), app.HandoffRequest{Caller: caller, Brief: brief})
 	if err != nil {
 		return fail(err)
 	}

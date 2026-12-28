@@ -67,7 +67,7 @@ func TestSyncAgentWorkingClearsNeedsMe(t *testing.T) {
 	task, worktree := codeTaskWithSession(t, application, "session-1")
 	main := mainChatOf(t, application, task.ID)
 	main.NeedsMe = true
-	_ = application.saveChat(task.ID, main)
+	putChat(t, application, task.ID, main)
 	claudetest.Write(t, application.ClaudeProjectsRoot, worktree, "session-1",
 		claudetest.UserPrompt("yes, add jitter", testNow.Add(-time.Minute)),
 		claudetest.AgentText("Adding jitter now.", testNow.Add(-30*time.Second), "tool_use"),

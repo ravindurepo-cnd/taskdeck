@@ -146,8 +146,9 @@ Claude Code keeps transcripts, and how that was verified, is in `docs/claude-cod
 `stale_after_default` (24h), `brief_every_turns` (5), `tmux_session` (taskdeck), `claude_bin`
 (claude), `default_repo`, `mouse` (true), `notifications` (true), `auto_summary` (true),
 `summary_model` (haiku), `surface` (auto), `orca_bin` (the Orca app's `orca`), `base_branches`
-(per repo root, the branch new tickets start from). `resume_max_messages` and `resume_max_age`
-are read but no longer used. Prompts and preferences live in `~/.taskdeck/prompts/`.
+(per repo root, the branch new tickets start from). `resume_max_messages` (200) and
+`resume_max_age` (72h) mark **⇢ Handoff (suggested)** on a chat that has grown that long or old.
+Prompts and preferences live in `~/.taskdeck/prompts/`.
 
 ## Trade-offs to know
 
@@ -158,6 +159,10 @@ are read but no longer used. Prompts and preferences live in `~/.taskdeck/prompt
   (run in background) needs to be pressed twice.
 - **Done closes the chat:** it ends that agent; its transcript stays on disk.
 - **Resuming a chat:** a chat always resumes with `claude --resume`; a chat whose transcript is
-  gone starts a new session from the brief. Hand off (`h`) when a chat has grown too long.
+  gone starts a new session from the brief. Hand off (`h`) when a chat has grown too long; the
+  card marks Handoff as suggested then.
+- **Handoff from a command** (`taskdeck handoff`) never closes a terminal, since the agent may be
+  handing itself off; close the old chat when you're done reading it. `h` on the home screen
+  closes it for you.
 - **Orca terminals:** Orca renames tabs and changes terminal handles when it restarts; taskdeck
   remembers each chat's last terminal and checks it still exists before using it.

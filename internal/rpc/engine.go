@@ -95,7 +95,7 @@ func (engine appEngine) Handoff(ctx context.Context, taskID, chatID, brief strin
 	if err != nil {
 		return "", err
 	}
-	_, message, err := engine.application.Handoff(ctx, app.HandoffRequest{Caller: caller, Brief: brief})
+	_, message, err := engine.application.Handoff(ctx, app.HandoffRequest{Caller: caller, Brief: brief, CloseOldChat: true})
 	return message, err
 }
 

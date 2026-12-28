@@ -196,3 +196,24 @@ func TestCardSaysWhyChatsNeedYou(t *testing.T) {
 		t.Errorf("view:\n%s", view)
 	}
 }
+
+func TestCardSuggestsAHandoffForALongChat(t *testing.T) {
+	application, _ := newTestApplication(t, false)
+	worktree := t.TempDir()
+	task := &store.Task{Title: "Long chat", Kind: store.KindCode, Worktree: &worktree}
+	if err := application.Store.Create(task, testNow); err != nil {
+		t.Fatal(err)
+	}
+	_ = application.Store.SaveChats(task.ID, []store.Chat{{ID: "c1", Name: "main", Main: true, Agent: store.AgentClaude,
+		SessionID: mainSessionID, Directory: worktree, Surface: store.SurfaceTmux}})
+	claudetest.Write(t, application.ClaudeProjectsRoot, worktree, mainSessionID,
+		claudetest.UserPrompt("one", testNow), claudetest.UserPrompt("two", testNow), claudetest.UserPrompt("three", testNow))
+	application.Config.ResumeMaxMessages = 200
+	if strings.Contains(plainView(openModel(application)), "Handoff (suggested)") {
+		t.Fatal("a short chat should not suggest a handoff")
+	}
+	application.Config.ResumeMaxMessages = 3
+	if view := plainView(openModel(application)); !strings.Contains(view, "Handoff (suggested)") {
+		t.Errorf("view:\n%s", view)
+	}
+}

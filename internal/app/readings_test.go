@@ -108,12 +108,19 @@ func TestAlertNamesTheChatWhenThereAreSeveral(t *testing.T) {
 	}
 }
 
-func TestOrcaChatsGetNoYourMoveAlert(t *testing.T) {
+func TestOrcaChatsGetNoYourMoveAlertWhileOrcaRuns(t *testing.T) {
 	application := newTestApp(t)
 	task, sent := twoChatTask(t, application, `{"status": "ready", "next_action": "Release the hold",
 		"whose_move": "me", "waiting_on": "", "check_back_minutes": null}`, func(chat *store.Chat) {
 		chat.Surface = store.SurfaceOrca
 	})
+	previous := fakeRunnerOf(application).Respond
+	fakeRunnerOf(application).Respond = func(command runner.Command) (string, error) {
+		if command.Name == "orca" && len(command.Arguments) > 0 && command.Arguments[0] == "status" {
+			return orcaRunning, nil
+		}
+		return previous(command)
+	}
 	refreshAndWait(t, application)
 	if len(*sent) != 0 {
 		t.Errorf("Orca already alerts for its chats: %+v", *sent)

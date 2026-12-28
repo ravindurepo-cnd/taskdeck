@@ -34,11 +34,14 @@ type claudeSessionEntry struct {
 	WaitingFor string `json:"waitingFor"`
 }
 
-// takeStateSnapshot reads claude agents --json --all and, when Orca answers, its workspaces. A
-// source that fails is left out; chats then fall back to their transcripts.
+// takeStateSnapshot reads claude agents --json --all and, when Orca answers, its workspaces,
+// waiting at most stateSourceTimeout for each. A source that fails or is slow is left out;
+// chats then fall back to their transcripts.
 func (app *App) takeStateSnapshot(ctx context.Context) stateSnapshot {
 	snapshot := stateSnapshot{bySession: map[string]ChatState{}, byDirectory: map[string][]orca.Agent{}}
-	output, err := app.Runner.Run(ctx, runner.Command{Name: app.claudePath(), Arguments: []string{"agents", "--json", "--all"}})
+	agentsContext, cancelAgents := context.WithTimeout(ctx, stateSourceTimeout)
+	defer cancelAgents()
+	output, err := app.Runner.Run(agentsContext, runner.Command{Name: app.claudePath(), Arguments: []string{"agents", "--json", "--all"}})
 	if err == nil {
 		var entries []claudeSessionEntry
 		if jsonStart := strings.Index(output, "["); jsonStart >= 0 &&
@@ -50,8 +53,10 @@ func (app *App) takeStateSnapshot(ctx context.Context) stateSnapshot {
 			}
 		}
 	}
-	if app.Orca.Path != "" {
-		if worktrees, err := app.Orca.Worktrees(ctx); err == nil {
+	if app.orcaAvailable(ctx) {
+		orcaContext, cancelOrca := context.WithTimeout(ctx, stateSourceTimeout)
+		defer cancelOrca()
+		if worktrees, err := app.Orca.Worktrees(orcaContext); err == nil {
 			for _, worktree := range worktrees {
 				snapshot.byDirectory[filepath.Clean(worktree.Path)] = worktree.Agents
 			}

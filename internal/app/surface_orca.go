@@ -74,10 +74,20 @@ func (surface orcaSurface) Open(ctx context.Context, task store.Task, chat store
 	return OpenedChat{Description: "new Orca terminal", Terminal: terminal.Handle}, nil
 }
 
-// Close closes the chat's terminal, stopping its agent.
-func (surface orcaSurface) Close(ctx context.Context, task store.Task, chat store.Chat) error {
-	if terminal, found := surface.terminal(ctx, task, chat); found {
-		return surface.app.Orca.CloseTerminal(ctx, terminal.Handle)
+// Close closes the terminal taskdeck last opened the chat in, stopping its agent. A terminal
+// found only by its agent is never closed: it may belong to another chat.
+func (surface orcaSurface) Close(ctx context.Context, _ store.Task, chat store.Chat) error {
+	if chat.OrcaTerminal == "" {
+		return nil
+	}
+	terminals, err := surface.app.Orca.Terminals(ctx, chat.Directory)
+	if err != nil {
+		return err
+	}
+	for _, terminal := range terminals {
+		if terminal.Handle == chat.OrcaTerminal {
+			return surface.app.Orca.CloseTerminal(ctx, terminal.Handle)
+		}
 	}
 	return nil
 }

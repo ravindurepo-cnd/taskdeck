@@ -16,12 +16,19 @@ type Caller struct {
 	Assumed string
 }
 
-// ResolveCaller finds the chat a command runs for: the chat TASKDECK_CHAT names; else the
-// explicit task's main chat; else the live chat working in the current folder, the most
-// recently active one when several share it.
+// ResolveCaller finds the chat a command runs for: the chat TASKDECK_CHAT names, unless an
+// explicit task names another task; else the explicit task's main chat; else the live chat
+// working in the current folder, the most recently active one when several share it.
 func (app *App) ResolveCaller(environment, directory, explicitTaskID string) (Caller, error) {
 	if environment != "" {
-		return app.callerFromEnvironment(environment)
+		caller, err := app.callerFromEnvironment(environment)
+		if explicitTaskID == "" {
+			return caller, err
+		}
+		if resolved, resolveErr := app.Store.Resolve(explicitTaskID); err == nil && resolveErr == nil && resolved == caller.Task.ID {
+			return caller, nil
+		}
+		return app.callerFromTask(explicitTaskID)
 	}
 	if explicitTaskID != "" {
 		return app.callerFromTask(explicitTaskID)

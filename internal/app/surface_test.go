@@ -119,7 +119,7 @@ func TestOpenOrcaChatFocusesExistingTerminal(t *testing.T) {
 	task, _ := twoChatsOnSurface(t, application, store.SurfaceOrca)
 	chat := chatNamed(t, application, task.ID, "c2")
 	chat.OrcaTerminal = "term_1"
-	_ = application.saveChat(task.ID, chat)
+	putChat(t, application, task.ID, chat)
 	if _, err := application.OpenChat(context.Background(), task.ID, "c2", true); err != nil {
 		t.Fatal(err)
 	}

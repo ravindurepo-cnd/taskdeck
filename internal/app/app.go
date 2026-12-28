@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -45,6 +46,7 @@ type App struct {
 	summaryJobs        summaryWork
 	orcaCheck          orcaAvailability
 	backgroundLock     backgroundLock
+	refreshing         atomic.Bool
 }
 
 // backgroundLock is the open background.lock while this process holds it.
@@ -76,9 +78,6 @@ func Open() (*App, error) {
 	}
 	settings, loadErr := config.Load(home)
 	taskStore := store.New(home)
-	for _, migrateErr := range taskStore.MigrateAll() {
-		fmt.Fprintln(os.Stderr, "taskdeck: could not move sessions to chats:", migrateErr)
-	}
 	application := &App{
 		Home:               home,
 		Config:             settings,
@@ -117,6 +116,9 @@ func Open() (*App, error) {
 	application.PrepareWorkspace = application.Workspace.EnsureRunning
 	if loadErr != nil {
 		application.ConfigProblem = loadErr.Error()
+	}
+	for _, migrateErr := range taskStore.MigrateAllWith(application.sessionLastWritten) {
+		fmt.Fprintln(os.Stderr, "taskdeck: could not move sessions to chats:", migrateErr)
 	}
 	return application, nil
 }

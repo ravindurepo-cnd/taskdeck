@@ -82,7 +82,7 @@ func TestNewChatInOrcaIsAChildWorkspace(t *testing.T) {
 	application, task, caller, worktree := flowFixture(t, store.SurfaceOrca, true)
 	sub := store.Chat{ID: "c2", Name: "backfill", Agent: store.AgentClaude, SessionID: secondSessionID,
 		Directory: t.TempDir(), Branch: "backfill", Surface: store.SurfaceOrca, ParentChat: "c1"}
-	_ = application.saveChat(task.ID, sub)
+	putChat(t, application, task.ID, sub)
 	caller.Chat = sub
 	chat, _, err := application.NewChat(context.Background(), NewChatRequest{Caller: caller, Name: "api fix", Brief: "Goal: x"})
 	if err != nil {
@@ -142,9 +142,9 @@ func TestFirstPromptWithoutGlossaryHasNoSharedLanguageLine(t *testing.T) {
 	}
 }
 
-func TestHandoffFromTheAgentNeverClosesItsTerminal(t *testing.T) {
+func TestHandoffFromACommandNeverClosesItsTerminal(t *testing.T) {
 	application, task, caller, worktree := flowFixture(t, store.SurfaceTmux, false)
-	chat, message, err := application.Handoff(context.Background(), HandoffRequest{Caller: caller, Brief: "Goal: carry on", FromAgent: true})
+	chat, message, err := application.Handoff(context.Background(), HandoffRequest{Caller: caller, Brief: "Goal: carry on"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestHandoffFromTheAgentNeverClosesItsTerminal(t *testing.T) {
 	}
 }
 
-func TestHandoffFromThePersonClosesTheOldTerminal(t *testing.T) {
+func TestHandoffFromTheHomeScreenClosesTheOldTerminal(t *testing.T) {
 	application, task, caller, _ := flowFixture(t, store.SurfaceTmux, false)
 	server := newFakeTmuxServer()
 	server.sessionExists = true
@@ -174,7 +174,8 @@ func TestHandoffFromThePersonClosesTheOldTerminal(t *testing.T) {
 		}
 		return previous(command)
 	}
-	if _, _, err := application.Handoff(context.Background(), HandoffRequest{Caller: caller, Brief: "Goal: carry on"}); err != nil {
+	if _, _, err := application.Handoff(context.Background(), HandoffRequest{Caller: caller, Brief: "Goal: carry on",
+		CloseOldChat: true}); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Join(fakeRunnerOf(application).CommandLines(), "\n")
@@ -212,7 +213,7 @@ func TestCannotRetireTheLastLiveChat(t *testing.T) {
 
 func TestRetireLeavesTheWorktreeAndPromotesAMain(t *testing.T) {
 	application, task, _, _ := flowFixture(t, store.SurfaceTmux, false)
-	_ = application.saveChat(task.ID, store.Chat{ID: "c2", Name: "api fix", Agent: store.AgentClaude, SessionID: secondSessionID,
+	putChat(t, application, task.ID, store.Chat{ID: "c2", Name: "api fix", Agent: store.AgentClaude, SessionID: secondSessionID,
 		Directory: t.TempDir(), Surface: store.SurfaceTmux, LastActivity: testNow})
 	if err := application.RetireChat(context.Background(), task.ID, "c1", true); err != nil {
 		t.Fatal(err)

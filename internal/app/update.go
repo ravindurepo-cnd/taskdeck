@@ -43,26 +43,29 @@ func (app *App) LogUpdate(id string, request UpdateRequest) (*store.Task, error)
 	if text == "" {
 		return nil, errors.New("say what happened")
 	}
-	task, err := app.Store.Load(id)
+	now := app.Now()
+	task, err := app.Store.UpdateTask(id, func(task *store.Task) error {
+		task.StatusLine = StatusLineFrom(valueOr(request.Status, text))
+		if request.NextAction != nil {
+			task.NextAction = strings.TrimSpace(*request.NextAction)
+		}
+		switch request.Turn {
+		case TurnMine:
+			task.NeedsMe, task.WaitingOn = true, ""
+		case TurnOthers:
+			task.NeedsMe, task.WaitingOn = false, strings.TrimSpace(request.WaitingOn)
+		}
+		task.Parked = false
+		task.WakeAt = request.CheckBack
+		task.LastTouched = now
+		task.StatusAt = now
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	task.StatusLine = StatusLineFrom(valueOr(request.Status, text))
-	if request.NextAction != nil {
-		task.NextAction = strings.TrimSpace(*request.NextAction)
-	}
-	switch request.Turn {
-	case TurnMine:
-		task.NeedsMe, task.WaitingOn = true, ""
-	case TurnOthers:
-		task.NeedsMe, task.WaitingOn = false, strings.TrimSpace(request.WaitingOn)
-	}
-	task.Parked = false
-	task.WakeAt = request.CheckBack
-	task.LastTouched = app.Now()
-	task.StatusAt = task.LastTouched
-	if err := app.Store.Save(task); err != nil {
-		return nil, err
+	if request.Turn == TurnOthers || request.CheckBack != nil {
+		app.clearOnlyChatsNeed(id, now)
 	}
 	details := map[string]any{"status": task.StatusLine, "text": text, "turn": string(request.Turn),
 		"waiting_on": task.WaitingOn}
@@ -71,6 +74,18 @@ func (app *App) LogUpdate(id string, request UpdateRequest) (*store.Task, error)
 	}
 	app.logEvent(task.ID, "update", details)
 	return task, nil
+}
+
+// clearOnlyChatsNeed clears the need of a task's one live chat, when the person's update says
+// the move is someone else's; with several chats, each keeps its own row and its own need.
+func (app *App) clearOnlyChatsNeed(taskID string, now time.Time) {
+	chats, err := app.loadChats(taskID)
+	if live := store.LiveChats(chats); err == nil && len(live) == 1 && store.ChatNeedsPerson(live[0], now) {
+		_, _ = app.changeChat(taskID, live[0].ID, func(chat *store.Chat) error {
+			clearChatNeed(chat, now)
+			return nil
+		})
+	}
 }
 
 // DescribeUpdate is the one-line confirmation shown after an update.

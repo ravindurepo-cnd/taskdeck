@@ -41,7 +41,11 @@ type summaryWork struct {
 	mutex    sync.Mutex
 	inFlight map[string]bool
 	running  sync.WaitGroup
+	slots    chan struct{}
 }
+
+// readingsAtOnce is how many readings run at the same time; the rest wait their turn.
+const readingsAtOnce = 2
 
 // askHaiku sends input to claude -p with the summary model, from the taskdeck root (no
 // project settings, no tools, no saved session) and returns its reply.
@@ -119,42 +123,47 @@ func (app *App) ReadFinishedTurn(ctx context.Context, task store.Task, chat stor
 // newer turn finished meanwhile). "me" makes it the person's move; "others" records what it
 // waits on and its own check-back time; "agent" means the agent carries on.
 func (app *App) applyChatReading(taskID, chatID string, reading Reading, basedOn time.Time, event string) (store.Task, store.Chat, error) {
-	task, chat, err := app.chatByID(taskID, chatID)
+	newly := false
+	chat, err := app.changeChat(taskID, chatID, func(chat *store.Chat) error {
+		if chat.ReadingBasedOn.After(basedOn) {
+			return errors.New("the chat moved on while it was being read")
+		}
+		if reading.Status != "" {
+			chat.StatusLine = reading.Status
+		}
+		if reading.NextAction != "" || reading.WhoseMove == MoveMine {
+			chat.NextAction = reading.NextAction
+		}
+		chat.WhoseMove = reading.WhoseMove
+		switch reading.WhoseMove {
+		case MoveMine:
+			chat.WaitingOn, chat.CheckBackAt = "", nil
+			newly = app.setChatNeed(taskID, chat, true)
+		case MoveOthers:
+			chat.NeedsMe, chat.WaitingOn, chat.CheckBackAt = false, reading.WaitingOn, nil
+			if reading.CheckBackMinutes != nil {
+				checkBack := app.Now().Add(time.Duration(*reading.CheckBackMinutes) * time.Minute)
+				chat.CheckBackAt = &checkBack
+			}
+		case MoveAgent:
+			chat.NeedsMe = false
+		}
+		chat.ReadingBasedOn = basedOn
+		return nil
+	})
+	var task store.Task
+	if loaded, loadErr := app.Store.Load(taskID); loadErr == nil {
+		task = *loaded
+	}
 	if err != nil {
 		return task, chat, err
 	}
-	if chat.ReadingBasedOn.After(basedOn) {
-		return task, chat, errors.New("the chat moved on while it was being read")
-	}
-	if reading.Status != "" {
-		chat.StatusLine = reading.Status
-	}
-	if reading.NextAction != "" || reading.WhoseMove == MoveMine {
-		chat.NextAction = reading.NextAction
-	}
-	chat.WhoseMove = reading.WhoseMove
-	wasParked := task.Parked
-	switch reading.WhoseMove {
-	case MoveMine:
-		chat.WaitingOn, chat.CheckBackAt = "", nil
-		app.setChatNeed(&task, &chat, true)
-	case MoveOthers:
-		chat.NeedsMe, chat.WaitingOn, chat.CheckBackAt = false, reading.WaitingOn, nil
-		if reading.CheckBackMinutes != nil {
-			checkBack := app.Now().Add(time.Duration(*reading.CheckBackMinutes) * time.Minute)
-			chat.CheckBackAt = &checkBack
-		}
-	case MoveAgent:
-		chat.NeedsMe = false
-	}
-	chat.ReadingBasedOn = basedOn
-	if err := app.saveChat(task.ID, chat); err != nil {
-		return task, chat, err
-	}
-	if task.Parked != wasParked {
-		if err := app.Store.Save(&task); err != nil {
+	if newly {
+		updated, err := app.unparkTask(taskID)
+		if err != nil {
 			return task, chat, err
 		}
+		task = *updated
 	}
 	details := map[string]any{"chat": chat.ID, "status": chat.StatusLine, "next_action": chat.NextAction,
 		"whose_move": reading.WhoseMove, "waiting_on": chat.WaitingOn}
@@ -175,6 +184,10 @@ func (app *App) summarizeTurnsInBackground(ctx context.Context, finished []ChatT
 		if app.summaryJobs.inFlight == nil {
 			app.summaryJobs.inFlight = map[string]bool{}
 		}
+		if app.summaryJobs.slots == nil {
+			app.summaryJobs.slots = make(chan struct{}, readingsAtOnce)
+		}
+		slots := app.summaryJobs.slots
 		if app.summaryJobs.inFlight[key] {
 			app.summaryJobs.mutex.Unlock()
 			continue
@@ -184,6 +197,8 @@ func (app *App) summarizeTurnsInBackground(ctx context.Context, finished []ChatT
 		app.summaryJobs.running.Add(1)
 		go func(turn ChatTurn) {
 			defer app.summaryJobs.running.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			app.summarizeTurn(ctx, turn)
 		}(turn)
 	}
@@ -191,7 +206,7 @@ func (app *App) summarizeTurnsInBackground(ctx context.Context, finished []ChatT
 
 // summarizeTurn reads one finished turn and applies it, then alerts when it is the person's
 // move. When the reading fails, the turn counts as the person's move and the plain alert goes
-// out. Chats in Orca get no alert from here: Orca alerts on the desktop and the phone.
+// out. Chats running in Orca get no alert from here: Orca alerts on the desktop and the phone.
 func (app *App) summarizeTurn(ctx context.Context, turn ChatTurn) {
 	reading, err := app.ReadFinishedTurn(ctx, turn.Task, turn.Chat)
 	if err == nil {
@@ -203,18 +218,24 @@ func (app *App) summarizeTurn(ctx context.Context, turn ChatTurn) {
 	}
 	if err != nil {
 		app.logEvent(turn.Task.ID, "summary_failed", map[string]any{"chat": turn.Chat.ID, "error": err.Error()})
-		if task, chat, loadErr := app.chatByID(turn.Task.ID, turn.Chat.ID); loadErr == nil && !chat.ReadingBasedOn.After(turn.Chat.ReadingBasedOn) {
-			wasParked := task.Parked
-			app.setChatNeed(&task, &chat, true)
-			if app.saveChat(task.ID, chat) == nil {
-				turn = ChatTurn{Task: task, Chat: chat}
+		newly := false
+		chat, changeErr := app.changeChat(turn.Task.ID, turn.Chat.ID, func(chat *store.Chat) error {
+			if chat.ReadingBasedOn.After(turn.Chat.ReadingBasedOn) {
+				return errors.New("the chat moved on")
 			}
-			if task.Parked != wasParked {
-				_ = app.Store.Save(&task)
+			newly = app.setChatNeed(turn.Task.ID, chat, true)
+			return nil
+		})
+		if changeErr == nil {
+			turn.Chat = chat
+			if newly {
+				if task, unparkErr := app.unparkTask(turn.Task.ID); unparkErr == nil {
+					turn.Task = *task
+				}
 			}
 		}
 	}
-	if app.Config.NotificationsEnabled() && turn.Chat.NeedsMe && turn.Chat.Surface != store.SurfaceOrca {
+	if app.Config.NotificationsEnabled() && turn.Chat.NeedsMe && !app.alertsComeFromOrca(ctx, turn.Chat) {
 		app.sendNotifications(ctx, []Notification{app.waitingNotification(turn)})
 	}
 }
@@ -263,4 +284,10 @@ func (app *App) waitingNotification(turn ChatTurn) Notification {
 		Subtitle: subtitle,
 		Body:     body,
 	}
+}
+
+// alertsComeFromOrca reports whether Orca alerts the person about the chat itself: it runs in
+// Orca and Orca is running. Otherwise taskdeck sends the alert.
+func (app *App) alertsComeFromOrca(ctx context.Context, chat store.Chat) bool {
+	return chat.Surface == store.SurfaceOrca && app.orcaAvailable(ctx)
 }

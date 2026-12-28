@@ -193,11 +193,7 @@ func (store *Store) Save(task *Task) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(store.Dir(task.ID), "task.json")
-	if err := os.WriteFile(path+".tmp", append(data, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
+	return WriteFileAtomically(filepath.Join(store.Dir(task.ID), "task.json"), append(data, '\n'))
 }
 
 // Create gives the task a fresh id, makes its folder and saves it. Ids that are already

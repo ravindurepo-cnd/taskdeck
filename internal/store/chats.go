@@ -99,11 +99,7 @@ func (store *Store) SaveChats(taskID string, chats []Chat) error {
 	if err != nil {
 		return err
 	}
-	path := store.chatsPath(taskID)
-	if err := os.WriteFile(path+".tmp", append(data, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
+	return WriteFileAtomically(store.chatsPath(taskID), append(data, '\n'))
 }
 
 // NextChatID is "c" followed by one more than the highest chat number in use.

@@ -176,3 +176,37 @@ func TestAFailedReplyIsAnError(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// clientByVerb answers "<noun> <verb>" commands from replies, and anything else with an empty result.
+func clientByVerb(replies map[string]string) (Client, *runnertest.Fake) {
+	fake := &runnertest.Fake{Respond: func(command runner.Command) (string, error) {
+		if len(command.Arguments) >= 2 {
+			if reply, found := replies[command.Arguments[0]+" "+command.Arguments[1]]; found {
+				return reply, nil
+			}
+		}
+		return `{"ok":true,"result":{}}`, nil
+	}}
+	return Client{Runner: fake, Path: "orca"}, fake
+}
+
+func TestCreateWorktreeFindsTheWorkspaceWhenTheReplyIsUnreadable(t *testing.T) {
+	client, _ := clientByVerb(map[string]string{
+		"worktree create": `{"ok":true,"result":{"created":["something new"]}}`,
+		"worktree ps": `{"ok":true,"result":{"worktrees":[{"id":"r::/work/repo-other","path":"/work/repo-other","branch":"other"},` +
+			`{"id":"r::/work/repo-api-fix","path":"/work/repo-api-fix","branch":"refs/heads/api-fix"}]}}`,
+	})
+	worktree, err := client.CreateWorktree(context.Background(), CreateWorktreeRequest{RepoPath: "/work/repo", Name: "api-fix",
+		BaseBranch: "main", NoParent: true, DisplayName: "api fix"})
+	if err != nil || worktree.Path != "/work/repo-api-fix" || worktree.DisplayName != "api fix" {
+		t.Errorf("worktree = %+v, err = %v", worktree, err)
+	}
+}
+
+func TestCreateTerminalWithAnUnreadableReplyIsNotAnError(t *testing.T) {
+	client, _ := clientByVerb(map[string]string{"terminal create": `{"ok":true,"result":{"created":true}}`})
+	terminal, err := client.CreateTerminal(context.Background(), "/work/repo", "Task", []string{"claude"}, false)
+	if err != nil || terminal.Handle != "" {
+		t.Errorf("terminal = %+v, err = %v", terminal, err)
+	}
+}

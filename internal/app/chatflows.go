@@ -38,30 +38,43 @@ func (app *App) NewChat(ctx context.Context, request NewChatRequest) (store.Chat
 		return store.Chat{}, "", errors.New("write a short brief for the new chat (goal, done, next action, open questions, key files)")
 	}
 	task, caller := request.Caller.Task, request.Caller.Chat
-	chats, err := app.loadChats(task.ID)
-	if err != nil {
+	agentKind := valueOr(request.Agent, store.AgentClaude)
+	if _, err := app.agentFor(agentKind); err != nil {
 		return store.Chat{}, "", err
 	}
 	surface := app.surfaceFor(ctx, caller)
 	if caller.ID == "" {
 		surface = app.defaultSurface(ctx)
 	}
-	chat := store.Chat{ID: store.NextChatID(chats), Name: name, Agent: valueOr(request.Agent, store.AgentClaude),
-		ParentChat: caller.ID, Created: app.Now(), Surface: surface.Name(), State: store.ChatIdle, LastActivity: app.Now()}
-	sourceDirectory := valueOr(caller.Directory, task.WorkDir())
-	if request.SameWorktree {
-		chat.Directory, chat.Branch = sourceDirectory, caller.Branch
-	} else if err := app.createChatWorktree(ctx, task, chats, caller, sourceDirectory, &chat); err != nil {
-		return store.Chat{}, "", err
-	}
-	if _, err := app.agentFor(chat.Agent); err != nil {
-		return store.Chat{}, "", err
-	}
-	briefPath, err := app.saveChatBrief(task.ID, chat.ID, brief)
+	chat, err := app.addChat(task.ID, store.Chat{Name: name, Agent: agentKind, ParentChat: caller.ID, Created: app.Now(),
+		Surface: surface.Name(), State: store.ChatIdle, LastActivity: app.Now()})
 	if err != nil {
 		return store.Chat{}, "", err
 	}
-	chat.BriefPath = briefPath
+	sourceDirectory := valueOr(caller.Directory, task.WorkDir())
+	if request.SameWorktree {
+		chat.Directory, chat.Branch = sourceDirectory, caller.Branch
+	} else {
+		chats, _ := app.Store.LoadChats(task.ID)
+		if err := app.createChatWorktree(ctx, task, chats, caller, sourceDirectory, &chat); err != nil {
+			_ = app.removeChat(task.ID, chat.ID)
+			return store.Chat{}, "", err
+		}
+	}
+	briefPath, err := app.saveChatBrief(task.ID, chat.ID, brief)
+	if err != nil {
+		_ = app.removeChat(task.ID, chat.ID)
+		return store.Chat{}, "", err
+	}
+	prepared := chat
+	prepared.BriefPath = briefPath
+	if chat, err = app.changeChat(task.ID, chat.ID, func(current *store.Chat) error {
+		current.Directory, current.Branch, current.OrcaWorkspace = prepared.Directory, prepared.Branch, prepared.OrcaWorkspace
+		current.BriefPath = prepared.BriefPath
+		return nil
+	}); err != nil {
+		return store.Chat{}, "", err
+	}
 	prompt := FirstPrompt(task, chat, briefPath, GlossaryPaths(sourceDirectory))
 	started, _, err := app.startChat(ctx, task, chat, prompt, request.Focus)
 	if err != nil {
@@ -136,18 +149,19 @@ func (app *App) saveChatBrief(taskID, chatID, brief string) (string, error) {
 	return path, writeFileAtomically(path, brief+"\n")
 }
 
-// HandoffRequest asks to replace the caller's chat with a fresh one. FromAgent is set when the
-// chat itself asked, so its own terminal is left for the person to close.
+// HandoffRequest asks to replace the caller's chat with a fresh one. CloseOldChat is set by the
+// home screen and the panel: the old chat's terminal is closed and the new one brought to the
+// front. Commands leave both alone, since an agent may be handing itself off.
 type HandoffRequest struct {
-	Caller    Caller
-	Brief     string
-	FromAgent bool
+	Caller       Caller
+	Brief        string
+	CloseOldChat bool
 }
 
 // Handoff starts a fresh chat in the caller's folder from a brief (taskdeck writes one from the
 // chat's transcript when none is given), makes it main when the caller was, and retires the
 // caller. The new chat is saved and started before anything else changes; the caller's
-// terminal is closed only when the person, not the chat, asked.
+// terminal is closed only when CloseOldChat asks.
 func (app *App) Handoff(ctx context.Context, request HandoffRequest) (store.Chat, string, error) {
 	task, caller := request.Caller.Task, request.Caller.Chat
 	if caller.ID == "" {
@@ -161,21 +175,28 @@ func (app *App) Handoff(ctx context.Context, request HandoffRequest) (store.Chat
 		}
 		brief = written
 	}
-	chats, err := app.loadChats(task.ID)
-	if err != nil {
+	var fresh store.Chat
+	if err := app.updateChats(task.ID, func(chats []store.Chat) ([]store.Chat, error) {
+		fresh = newChatIn(chats, store.Chat{Name: nextHandoffName(caller.Name, chats), Agent: caller.Agent,
+			Directory: caller.Directory, Branch: caller.Branch, ParentChat: caller.ParentChat, Created: app.Now(),
+			Surface: caller.Surface, OrcaWorkspace: caller.OrcaWorkspace, State: store.ChatIdle, LastActivity: app.Now()}, app.Now())
+		return append(chats, fresh), nil
+	}); err != nil {
 		return store.Chat{}, "", err
 	}
-	fresh := store.Chat{ID: store.NextChatID(chats), Name: nextHandoffName(caller.Name, chats),
-		Agent: caller.Agent, Directory: caller.Directory, Branch: caller.Branch, ParentChat: caller.ParentChat,
-		Created: app.Now(), Surface: caller.Surface, OrcaWorkspace: caller.OrcaWorkspace, State: store.ChatIdle,
-		LastActivity: app.Now()}
 	briefPath, err := app.saveChatBrief(task.ID, fresh.ID, brief)
 	if err != nil {
+		_ = app.removeChat(task.ID, fresh.ID)
 		return store.Chat{}, "", err
 	}
-	fresh.BriefPath = briefPath
+	if fresh, err = app.changeChat(task.ID, fresh.ID, func(current *store.Chat) error {
+		current.BriefPath = briefPath
+		return nil
+	}); err != nil {
+		return store.Chat{}, "", err
+	}
 	prompt := FirstPrompt(task, fresh, briefPath, GlossaryPaths(valueOr(caller.Directory, task.WorkDir())))
-	started, _, err := app.startChat(ctx, task, fresh, prompt, !request.FromAgent)
+	started, _, err := app.startChat(ctx, task, fresh, prompt, request.CloseOldChat)
 	if err != nil {
 		return started, "", err
 	}
@@ -183,7 +204,7 @@ func (app *App) Handoff(ctx context.Context, request HandoffRequest) (store.Chat
 		return started, "", err
 	}
 	app.logEvent(task.ID, "handoff", map[string]any{"from": caller.ID, "to": started.ID})
-	if request.FromAgent {
+	if !request.CloseOldChat {
 		return started, fmt.Sprintf("Handed off to %q. This chat is retired; close it when you're done reading.", started.Name), nil
 	}
 	_ = app.surfaceFor(ctx, caller).Close(ctx, task, caller)
@@ -194,23 +215,21 @@ func (app *App) Handoff(ctx context.Context, request HandoffRequest) (store.Chat
 // was. The new chat starts as a plain chat, so its window is never mistaken for the old main
 // chat's window from before windows were tagged with their chat.
 func (app *App) passOnChat(taskID, fromID string, to *store.Chat) error {
-	chats, err := app.loadChats(taskID)
-	if err != nil {
-		return err
-	}
 	retiredAt := app.Now()
-	for index := range chats {
-		if chats[index].ID == fromID {
-			to.Main = chats[index].Main
-			chats[index].Retired, chats[index].RetiredAt, chats[index].Main = true, &retiredAt, false
+	return app.updateChats(taskID, func(chats []store.Chat) ([]store.Chat, error) {
+		for index := range chats {
+			if chats[index].ID == fromID {
+				to.Main = chats[index].Main
+				chats[index].Retired, chats[index].RetiredAt, chats[index].Main = true, &retiredAt, false
+			}
 		}
-	}
-	for index := range chats {
-		if chats[index].ID == to.ID {
-			chats[index].Main = to.Main
+		for index := range chats {
+			if chats[index].ID == to.ID {
+				chats[index].Main = to.Main
+			}
 		}
-	}
-	return app.Store.SaveChats(taskID, chats)
+		return chats, nil
+	})
 }
 
 // nextHandoffName is name followed by " (2)", " (3)" and so on, the first one no chat uses.
@@ -267,28 +286,32 @@ func (app *App) RetireChat(ctx context.Context, taskID, chatID string, closeTerm
 	if err != nil {
 		return err
 	}
-	chats, err := app.loadChats(taskID)
-	if err != nil {
-		return err
-	}
-	live := store.LiveChats(chats)
-	if task.Kind == store.KindCode && len(live) == 1 && live[0].ID == chatID {
-		return errors.New("a code task needs one live chat; hand off instead")
-	}
 	retiredAt := app.Now()
-	var successor *store.Chat
-	for index := range chats {
-		switch {
-		case chats[index].ID == chatID:
-			chats[index].Retired, chats[index].RetiredAt, chats[index].Main = true, &retiredAt, false
-		case chat.Main && !chats[index].Retired && (successor == nil || chats[index].LastActivity.After(successor.LastActivity)):
-			successor = &chats[index]
+	if err := app.updateChats(taskID, func(chats []store.Chat) ([]store.Chat, error) {
+		live := store.LiveChats(chats)
+		if task.Kind == store.KindCode && len(live) == 1 && live[0].ID == chatID {
+			return nil, errors.New("a code task needs one live chat; hand off instead")
 		}
-	}
-	if successor != nil {
-		successor.Main = true
-	}
-	if err := app.Store.SaveChats(taskID, chats); err != nil {
+		wasMain := false
+		for _, current := range chats {
+			if current.ID == chatID {
+				wasMain = current.Main
+			}
+		}
+		var successor *store.Chat
+		for index := range chats {
+			switch {
+			case chats[index].ID == chatID:
+				chats[index].Retired, chats[index].RetiredAt, chats[index].Main = true, &retiredAt, false
+			case wasMain && !chats[index].Retired && (successor == nil || chats[index].LastActivity.After(successor.LastActivity)):
+				successor = &chats[index]
+			}
+		}
+		if successor != nil {
+			successor.Main = true
+		}
+		return chats, nil
+	}); err != nil {
 		return err
 	}
 	app.logEvent(taskID, "chat_retired", map[string]any{"chat": chatID})
@@ -300,17 +323,31 @@ func (app *App) RetireChat(ctx context.Context, taskID, chatID string, closeTerm
 
 // ToggleChatNeed flips whether a chat waits on the person, for when they say so themselves.
 func (app *App) ToggleChatNeed(taskID, chatID string) (store.Chat, error) {
-	task, chat, err := app.chatByID(taskID, chatID)
+	newly := false
+	chat, err := app.changeChat(taskID, chatID, func(current *store.Chat) error {
+		newly = app.setChatNeed(taskID, current, !current.NeedsMe)
+		return nil
+	})
 	if err != nil {
 		return chat, err
 	}
-	wasParked := task.Parked
-	app.setChatNeed(&task, &chat, !chat.NeedsMe)
-	if err := app.saveChat(taskID, chat); err != nil {
-		return chat, err
+	if newly {
+		_, err = app.unparkTask(taskID)
 	}
-	if task.Parked != wasParked {
-		return chat, app.Store.Save(&task)
+	return chat, err
+}
+
+// HandoffSuggested says whether a chat has grown long (resume_max_messages) or old
+// (resume_max_age) enough that a handoff would serve better than resuming it.
+func (app *App) HandoffSuggested(task store.Task, chat store.Chat) bool {
+	if chat.Retired || chat.SessionID == "" {
+		return false
 	}
-	return chat, nil
+	session := app.describeSession(task, linkFromChat(chat))
+	if !session.hasTranscript {
+		return false
+	}
+	maxAge := app.Config.ResumeMaxAgeDuration()
+	return session.summary.Messages >= app.Config.ResumeMaxMessages ||
+		(maxAge > 0 && app.Now().Sub(session.summary.LastActivity) > maxAge)
 }

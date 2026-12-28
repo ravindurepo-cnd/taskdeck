@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -207,12 +208,17 @@ func (client Client) CreateWorktree(ctx context.Context, request CreateWorktreeR
 	var raw worktreeJSON
 	if json.Unmarshal(result, &wrapped) == nil && wrapped.Worktree != nil {
 		raw = *wrapped.Worktree
-	} else if err := json.Unmarshal(result, &raw); err != nil {
-		return Worktree{}, fmt.Errorf("orca worktree create: %w", err)
+	} else {
+		_ = json.Unmarshal(result, &raw)
 	}
 	worktree := raw.worktree()
 	if worktree.Path == "" {
-		return Worktree{}, errors.New("orca worktree create: the reply named no path")
+		found, ok := client.findCreatedWorktree(ctx, request.Name)
+		if !ok {
+			return Worktree{}, fmt.Errorf("orca created a workspace named %s but its reply could not be read; "+
+				"check Orca's sidebar", request.Name)
+		}
+		worktree = found
 	}
 	if request.DisplayName != "" {
 		name := request.DisplayName
@@ -222,6 +228,21 @@ func (client Client) CreateWorktree(ctx context.Context, request CreateWorktreeR
 		worktree.DisplayName = name
 	}
 	return worktree, nil
+}
+
+// findCreatedWorktree looks up a workspace just created as name, for when Orca's reply to the
+// create could not be read: the one whose folder or branch is that name.
+func (client Client) findCreatedWorktree(ctx context.Context, name string) (Worktree, bool) {
+	worktrees, err := client.Worktrees(ctx)
+	if err != nil {
+		return Worktree{}, false
+	}
+	for _, worktree := range worktrees {
+		if filepath.Base(worktree.Path) == name || strings.HasSuffix(worktree.Path, "-"+name) || worktree.Branch == name {
+			return worktree, true
+		}
+	}
+	return Worktree{}, false
 }
 
 // WorktreeUpdate changes a workspace's Orca metadata; nil fields are left as they are.
@@ -287,7 +308,8 @@ func (client Client) Terminals(ctx context.Context, worktreePath string) ([]Term
 }
 
 // CreateTerminal opens a terminal in the workspace at worktreePath running command, revealing
-// it in Orca when focus is set.
+// it in Orca when focus is set. A reply that names no terminal returns an empty handle: the
+// terminal is then found by its agent.
 func (client Client) CreateTerminal(ctx context.Context, worktreePath, title string, command []string, focus bool) (Terminal, error) {
 	arguments := []string{"terminal", "create", "--worktree", "path:" + worktreePath, "--title", title,
 		"--command", ShellCommand(command)}
@@ -304,11 +326,8 @@ func (client Client) CreateTerminal(ctx context.Context, worktreePath, title str
 	var raw terminalJSON
 	if json.Unmarshal(result, &wrapped) == nil && wrapped.Terminal != nil {
 		raw = *wrapped.Terminal
-	} else if err := json.Unmarshal(result, &raw); err != nil {
-		return Terminal{}, fmt.Errorf("orca terminal create: %w", err)
-	}
-	if raw.Handle == "" {
-		return Terminal{}, errors.New("orca terminal create: the reply named no terminal")
+	} else {
+		_ = json.Unmarshal(result, &raw)
 	}
 	return raw.terminal(), nil
 }

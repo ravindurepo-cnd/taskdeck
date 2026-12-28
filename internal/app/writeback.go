@@ -48,7 +48,16 @@ func (app *App) writeBackToOrca(ctx context.Context, task *store.Task, chats []s
 		task.OrcaWritten[directory] = written
 	}
 	if changed {
-		_ = app.Store.Save(task)
+		written := task.OrcaWritten
+		_, _ = app.Store.UpdateTask(task.ID, func(current *store.Task) error {
+			if current.OrcaWritten == nil {
+				current.OrcaWritten = map[string]store.OrcaFields{}
+			}
+			for directory, fields := range written {
+				current.OrcaWritten[directory] = fields
+			}
+			return nil
+		})
 	}
 }
 

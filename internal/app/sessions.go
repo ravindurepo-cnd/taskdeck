@@ -21,12 +21,16 @@ type linkedSession struct {
 // LinkNewSessions files sessions started in the task's folders under its chats (see
 // discoverChats) and returns how many it found.
 func (app *App) LinkNewSessions(task store.Task) int {
-	chats, err := app.loadChats(task.ID)
+	placed := 0
+	err := app.updateChats(task.ID, func(chats []store.Chat) ([]store.Chat, error) {
+		updated, count := app.discoverChats(task, chats)
+		if count == 0 {
+			return nil, store.ErrNoChange
+		}
+		placed = count
+		return updated, nil
+	})
 	if err != nil {
-		return 0
-	}
-	updated, placed := app.discoverChats(task, chats)
-	if placed == 0 || app.Store.SaveChats(task.ID, updated) != nil {
 		return 0
 	}
 	return placed
@@ -35,23 +39,23 @@ func (app *App) LinkNewSessions(task store.Task) int {
 // linkChat files a chat the person picked under the task: as its main chat when it has none,
 // otherwise as a sub-chat. A chat it already has is left as it is.
 func (app *App) linkChat(taskID string, info claude.ChatInfo, foundBy string) error {
-	chats, err := app.loadChats(taskID)
-	if err != nil {
-		return err
-	}
-	for _, chat := range chats {
-		if chat.SessionID == info.SessionID {
-			return nil
+	var added store.Chat
+	err := app.updateChats(taskID, func(chats []store.Chat) ([]store.Chat, error) {
+		for _, chat := range chats {
+			if chat.SessionID == info.SessionID {
+				return nil, store.ErrNoChange
+			}
 		}
-	}
-	chat := store.Chat{Name: valueOr(info.Title, "chat "+shortSessionID(info.SessionID)), SessionID: info.SessionID,
-		Directory: info.ResumeDir, Surface: store.SurfaceTmux, State: store.ChatIdle,
-		LastActivity: info.ModTime.In(app.Now().Location())}
-	if main, ok := store.MainChat(chats); ok {
-		chat.ParentChat, chat.Surface = main.ID, main.Surface
-	}
-	added, err := app.addChat(taskID, chat)
-	if err != nil {
+		chat := store.Chat{Name: valueOr(info.Title, "chat "+shortSessionID(info.SessionID)), SessionID: info.SessionID,
+			Directory: info.ResumeDir, Surface: store.SurfaceTmux, State: store.ChatIdle,
+			LastActivity: info.ModTime.In(app.Now().Location())}
+		if main, ok := store.MainChat(chats); ok {
+			chat.ParentChat, chat.Surface = main.ID, main.Surface
+		}
+		added = newChatIn(chats, chat, app.Now())
+		return append(chats, added), nil
+	})
+	if err != nil || added.ID == "" {
 		return err
 	}
 	app.logEvent(taskID, "link_session", map[string]any{"session_id": info.SessionID, "chat": added.ID, "found": foundBy})

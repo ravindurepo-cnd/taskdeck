@@ -66,7 +66,7 @@ func TestUnreadSetOncePerNeed(t *testing.T) {
 	}
 	chat := chatNamed(t, application, task.ID, "c1")
 	chat.LastActivity = testNow.Add(-time.Minute)
-	_ = application.saveChat(task.ID, chat)
+	putChat(t, application, task.ID, chat)
 	refreshAndWait(t, application)
 	if count := countCommands(application, "--unread"); count != 2 {
 		t.Errorf("a new need should set unread again; set %d times", count)

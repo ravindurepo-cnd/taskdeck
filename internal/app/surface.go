@@ -33,16 +33,26 @@ type OpenedChat struct {
 // orcaCheckInterval is how long one answer about whether Orca is running is trusted.
 const orcaCheckInterval = 30 * time.Second
 
-// orcaAvailable reports whether Orca's runtime answers, asking at most every 30 seconds.
+// orcaAvailable reports whether Orca's runtime answers, asking at most every 30 seconds and
+// waiting at most stateSourceTimeout for the answer; nothing waits on the question meanwhile.
 func (app *App) orcaAvailable(ctx context.Context) bool {
-	app.orcaCheck.mutex.Lock()
-	defer app.orcaCheck.mutex.Unlock()
-	if !app.orcaCheck.at.IsZero() && app.Now().Sub(app.orcaCheck.at) < orcaCheckInterval && app.Now().After(app.orcaCheck.at) {
-		return app.orcaCheck.up
+	if app.Orca.Path == "" {
+		return false
 	}
-	app.orcaCheck.up = app.Orca.Path != "" && app.Orca.Reachable(ctx)
-	app.orcaCheck.at = app.Now()
-	return app.orcaCheck.up
+	app.orcaCheck.mutex.Lock()
+	if !app.orcaCheck.at.IsZero() && app.Now().Sub(app.orcaCheck.at) < orcaCheckInterval && app.Now().After(app.orcaCheck.at) {
+		up := app.orcaCheck.up
+		app.orcaCheck.mutex.Unlock()
+		return up
+	}
+	app.orcaCheck.mutex.Unlock()
+	checkContext, cancel := context.WithTimeout(ctx, stateSourceTimeout)
+	defer cancel()
+	up := app.Orca.Reachable(checkContext)
+	app.orcaCheck.mutex.Lock()
+	app.orcaCheck.up, app.orcaCheck.at = up, app.Now()
+	app.orcaCheck.mutex.Unlock()
+	return up
 }
 
 // surfaceFor is the surface a chat runs on; a chat in Orca opens in tmux while Orca is not
@@ -123,23 +133,28 @@ func (app *App) OpenChat(ctx context.Context, taskID, chatID string, focus bool)
 		return ResumeResult{}, fmt.Errorf("%s's chat %q is open outside this workspace (another terminal or "+
 			"Orca); finish or close it there first, then open it here", task.Title, chat.Name)
 	}
-	command, started, err := app.chatCommand(task, &chat)
+	planned := chat
+	command, started, err := app.chatCommand(task, &planned)
 	if err != nil {
 		return ResumeResult{}, err
 	}
-	opened, err := surface.Open(ctx, task, chat, command, focus)
+	opened, err := surface.Open(ctx, task, planned, command, focus)
 	if err != nil {
-		return ResumeResult{}, err
-	}
-	if opened.Terminal != "" {
-		chat.OrcaTerminal = opened.Terminal
-	}
-	if err := app.saveChat(task.ID, chat); err != nil {
 		return ResumeResult{}, err
 	}
 	description := started
 	if opened.Description == "existing window" || opened.Description == "existing Orca terminal" {
-		description = opened.Description
+		description, planned = opened.Description, chat
+	}
+	chat, err = app.changeChat(task.ID, chat.ID, func(current *store.Chat) error {
+		current.SessionID, current.PreviousSessions = planned.SessionID, planned.PreviousSessions
+		if opened.Terminal != "" {
+			current.OrcaTerminal = opened.Terminal
+		}
+		return nil
+	})
+	if err != nil {
+		return ResumeResult{}, err
 	}
 	return app.finishOpening(ctx, task, chat, surface, opened, description)
 }
@@ -148,14 +163,18 @@ func (app *App) OpenChat(ctx context.Context, taskID, chatID string, focus bool)
 func (app *App) finishOpening(_ context.Context, task store.Task, chat store.Chat, surface Surface, opened OpenedChat,
 	description string) (ResumeResult, error) {
 	now := app.Now()
-	if task.WakeAt != nil && !task.WakeAt.After(now) {
-		task.WakeAt = nil
-	}
-	task.Parked = false
-	task.LastTouched = now
-	if err := app.Store.Save(&task); err != nil {
+	updated, err := app.Store.UpdateTask(task.ID, func(current *store.Task) error {
+		if current.WakeAt != nil && !current.WakeAt.After(now) {
+			current.WakeAt = nil
+		}
+		current.Parked = false
+		current.LastTouched = now
+		return nil
+	})
+	if err != nil {
 		return ResumeResult{}, err
 	}
+	task = *updated
 	app.logEvent(task.ID, "open_chat", map[string]any{"chat": chat.ID, "surface": surface.Name(), "started": description})
 	result := ResumeResult{Task: &task, WindowID: opened.WindowID, Started: description,
 		Message: fmt.Sprintf("opened %s (%s)", chatWindowTitle(task, chat), description)}
@@ -193,10 +212,11 @@ func (app *App) startChat(ctx context.Context, task store.Task, chat store.Chat,
 		chat.SessionID = NewSessionID()
 	}
 	if chat.ID == "" {
-		if chat, err = app.addChat(task.ID, chat); err != nil {
-			return chat, OpenedChat{}, err
-		}
-	} else if err := app.saveChat(task.ID, chat); err != nil {
+		chat, err = app.addChat(task.ID, chat)
+	} else {
+		chat, err = app.storeStartedChat(task.ID, chat)
+	}
+	if err != nil {
 		return chat, OpenedChat{}, err
 	}
 	surface := app.surfaceFor(ctx, chat)
@@ -206,8 +226,10 @@ func (app *App) startChat(ctx context.Context, task store.Task, chat store.Chat,
 		return chat, opened, err
 	}
 	if opened.Terminal != "" {
-		chat.OrcaTerminal = opened.Terminal
-		if err := app.saveChat(task.ID, chat); err != nil {
+		if chat, err = app.changeChat(task.ID, chat.ID, func(current *store.Chat) error {
+			current.OrcaTerminal = opened.Terminal
+			return nil
+		}); err != nil {
 			return chat, opened, err
 		}
 	}
@@ -245,12 +267,10 @@ func (app *App) OpenPickedChat(ctx context.Context, taskID, sessionID string) (R
 
 // RestoreChat brings a retired chat back to the task's live chats; it does not make it main.
 func (app *App) RestoreChat(taskID, chatID string) error {
-	_, chat, err := app.chatByID(taskID, chatID)
-	if err != nil {
-		return err
-	}
-	chat.Retired, chat.RetiredAt = false, nil
-	if err := app.saveChat(taskID, chat); err != nil {
+	if _, err := app.changeChat(taskID, chatID, func(chat *store.Chat) error {
+		chat.Retired, chat.RetiredAt = false, nil
+		return nil
+	}); err != nil {
 		return err
 	}
 	app.logEvent(taskID, "chat_restored", map[string]any{"chat": chatID})

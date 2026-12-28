@@ -266,25 +266,22 @@ func (app *App) openTaskWindow(ctx context.Context, task store.Task, dir string,
 // linkStartedSession records a session taskdeck has just started in dir: it continues the
 // task's main chat when there is one, and becomes the main chat otherwise.
 func (app *App) linkStartedSession(taskID, sessionID, dir string) {
-	chats, err := app.loadChats(taskID)
-	if err != nil {
-		return
-	}
-	for index := range chats {
-		if chats[index].Main && !chats[index].Retired {
-			chats[index].PreviousSessions = append(chats[index].PreviousSessions, chats[index].SessionID)
-			chats[index].SessionID, chats[index].Directory = sessionID, dir
-			if app.Store.SaveChats(taskID, chats) == nil {
-				app.logEvent(taskID, "link_session", map[string]any{"session_id": sessionID, "chat": chats[index].ID,
-					"found": "started"})
+	var linked store.Chat
+	err := app.updateChats(taskID, func(chats []store.Chat) ([]store.Chat, error) {
+		for index := range chats {
+			if chats[index].Main && !chats[index].Retired {
+				chats[index].PreviousSessions = append(chats[index].PreviousSessions, chats[index].SessionID)
+				chats[index].SessionID, chats[index].Directory = sessionID, dir
+				linked = chats[index]
+				return chats, nil
 			}
-			return
 		}
-	}
-	added, err := app.addChat(taskID, store.Chat{SessionID: sessionID, Directory: dir, Surface: store.SurfaceTmux,
-		State: store.ChatIdle, LastActivity: app.Now()})
+		linked = newChatIn(chats, store.Chat{SessionID: sessionID, Directory: dir, Surface: store.SurfaceTmux,
+			State: store.ChatIdle, LastActivity: app.Now()}, app.Now())
+		return append(chats, linked), nil
+	})
 	if err == nil {
-		app.logEvent(taskID, "link_session", map[string]any{"session_id": sessionID, "chat": added.ID, "found": "started"})
+		app.logEvent(taskID, "link_session", map[string]any{"session_id": sessionID, "chat": linked.ID, "found": "started"})
 	}
 }
 

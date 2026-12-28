@@ -26,10 +26,15 @@ func answerStateSources(application *App, agentsJSON, orcaJSON string) {
 				return "", errors.New("orca not running")
 			}
 			return orcaJSON, nil
+		case command.Name == "orca" && len(command.Arguments) > 0 && command.Arguments[0] == "status" && orcaJSON != "":
+			return orcaRunning, nil
 		}
 		return "", nil
 	}
 }
+
+// orcaRunning is orca status --json while Orca is up.
+const orcaRunning = `{"ok":true,"result":{"runtime":{"state":"ready","reachable":true}}}`
 
 func orcaWorktreeWithAgent(path, state string) string {
 	return `{"ok":true,"result":{"worktrees":[{"worktreeId":"r::` + path + `","path":"` + path +
