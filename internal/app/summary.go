@@ -91,11 +91,11 @@ func (app *App) promptWithPreferences(name, fallback string) string {
 	return prompt
 }
 
-// ReadFinishedTurn asks the summary model what the end of the task's chat means: status,
-// next action, whose move it is, what it waits on and when to check back.
-func (app *App) ReadFinishedTurn(ctx context.Context, task store.Task) (Reading, error) {
-	session, ok := app.currentSession(task)
-	if !ok || !session.hasTranscript {
+// ReadFinishedTurn asks the summary model what the end of one chat means: status, next
+// action, whose move it is, what it waits on and when to check back.
+func (app *App) ReadFinishedTurn(ctx context.Context, task store.Task, chat store.Chat) (Reading, error) {
+	session := app.describeSession(task, linkFromChat(chat))
+	if !session.hasTranscript {
 		return Reading{}, errors.New("no chat to read")
 	}
 	lines, err := claude.Tail(session.transcriptPath, briefTranscriptLines)
@@ -104,7 +104,8 @@ func (app *App) ReadFinishedTurn(ctx context.Context, task store.Task) (Reading,
 	}
 	input := strings.Join([]string{
 		app.promptWithPreferences("summary.md", config.DefaultSummaryPrompt),
-		fmt.Sprintf("Task: %s (%s)\nCurrent next action: %s", task.Title, task.Kind, valueOr(task.NextAction, "-")),
+		fmt.Sprintf("Task: %s (%s)\nChat: %s\nCurrent next action: %s", task.Title, task.Kind, chat.Name,
+			valueOr(valueOr(chat.NextAction, task.NextAction), "-")),
 		"End of the chat, oldest first:\n" + strings.Join(lines, "\n"),
 	}, "\n\n") + "\n"
 	reply, err := app.askHaiku(ctx, input)
@@ -114,46 +115,54 @@ func (app *App) ReadFinishedTurn(ctx context.Context, task store.Task) (Reading,
 	return parseReading(reply)
 }
 
-// applyReading writes a reading onto the task, unless the task changed after basedOn (the
-// user updated it meanwhile, which wins). "mine" makes it the user's move; "others" keeps it
-// in progress, with a check-back time when the reading has one; "agent" means still working.
-func (app *App) applyReading(taskID string, reading Reading, basedOn time.Time, event string) (*store.Task, error) {
-	task, err := app.Store.Load(taskID)
+// applyChatReading writes a reading onto its chat, unless the chat moved on after basedOn (a
+// newer turn finished meanwhile). "me" makes it the person's move; "others" records what it
+// waits on and its own check-back time; "agent" means the agent carries on.
+func (app *App) applyChatReading(taskID, chatID string, reading Reading, basedOn time.Time, event string) (store.Task, store.Chat, error) {
+	task, chat, err := app.chatByID(taskID, chatID)
 	if err != nil {
-		return nil, err
+		return task, chat, err
 	}
-	if task.LastTouched.After(basedOn) {
-		return task, errors.New("the task changed while it was being read")
+	if chat.ReadingBasedOn.After(basedOn) {
+		return task, chat, errors.New("the chat moved on while it was being read")
 	}
 	if reading.Status != "" {
-		task.StatusLine = reading.Status
+		chat.StatusLine = reading.Status
 	}
 	if reading.NextAction != "" || reading.WhoseMove == MoveMine {
-		task.NextAction = reading.NextAction
+		chat.NextAction = reading.NextAction
 	}
+	chat.WhoseMove = reading.WhoseMove
+	wasParked := task.Parked
 	switch reading.WhoseMove {
 	case MoveMine:
-		task.NeedsMe, task.WaitingOn, task.WakeAt = true, "", nil
+		chat.WaitingOn, chat.CheckBackAt = "", nil
+		app.setChatNeed(&task, &chat, true)
 	case MoveOthers:
-		task.NeedsMe, task.WaitingOn = false, reading.WaitingOn
+		chat.NeedsMe, chat.WaitingOn, chat.CheckBackAt = false, reading.WaitingOn, nil
 		if reading.CheckBackMinutes != nil {
 			checkBack := app.Now().Add(time.Duration(*reading.CheckBackMinutes) * time.Minute)
-			task.WakeAt = &checkBack
+			chat.CheckBackAt = &checkBack
 		}
 	case MoveAgent:
-		task.NeedsMe = false
+		chat.NeedsMe = false
 	}
-	task.Parked = false
-	if err := app.Store.Save(task); err != nil {
-		return nil, err
+	chat.ReadingBasedOn = basedOn
+	if err := app.saveChat(task.ID, chat); err != nil {
+		return task, chat, err
 	}
-	details := map[string]any{"status": task.StatusLine, "next_action": task.NextAction,
-		"whose_move": reading.WhoseMove, "waiting_on": task.WaitingOn}
-	if task.WakeAt != nil {
-		details["check_back"] = task.WakeAt.Format(time.RFC3339)
+	if task.Parked != wasParked {
+		if err := app.Store.Save(&task); err != nil {
+			return task, chat, err
+		}
+	}
+	details := map[string]any{"chat": chat.ID, "status": chat.StatusLine, "next_action": chat.NextAction,
+		"whose_move": reading.WhoseMove, "waiting_on": chat.WaitingOn}
+	if chat.CheckBackAt != nil {
+		details["check_back"] = chat.CheckBackAt.Format(time.RFC3339)
 	}
 	app.logEvent(task.ID, event, details)
-	return task, nil
+	return task, chat, nil
 }
 
 // summarizeTurnsInBackground reads each finished turn off the refresh path, applies it and
@@ -180,37 +189,56 @@ func (app *App) summarizeTurnsInBackground(ctx context.Context, finished []ChatT
 	}
 }
 
+// summarizeTurn reads one finished turn and applies it, then alerts when it is the person's
+// move. When the reading fails, the turn counts as the person's move and the plain alert goes
+// out. Chats in Orca get no alert from here: Orca alerts on the desktop and the phone.
 func (app *App) summarizeTurn(ctx context.Context, turn ChatTurn) {
-	task := turn.Task
-	reading, err := app.ReadFinishedTurn(ctx, task)
+	reading, err := app.ReadFinishedTurn(ctx, turn.Task, turn.Chat)
 	if err == nil {
-		updated, applyErr := app.applyReading(task.ID, reading, task.LastTouched, "summary")
+		task, chat, applyErr := app.applyChatReading(turn.Task.ID, turn.Chat.ID, reading, turn.Chat.ReadingBasedOn, "summary")
 		if applyErr == nil {
-			task = *updated
+			turn = ChatTurn{Task: task, Chat: chat}
 		}
 		err = applyErr
 	}
 	if err != nil {
-		app.logEvent(task.ID, "summary_failed", map[string]any{"error": err.Error()})
+		app.logEvent(turn.Task.ID, "summary_failed", map[string]any{"chat": turn.Chat.ID, "error": err.Error()})
+		if task, chat, loadErr := app.chatByID(turn.Task.ID, turn.Chat.ID); loadErr == nil && !chat.ReadingBasedOn.After(turn.Chat.ReadingBasedOn) {
+			wasParked := task.Parked
+			app.setChatNeed(&task, &chat, true)
+			if app.saveChat(task.ID, chat) == nil {
+				turn = ChatTurn{Task: task, Chat: chat}
+			}
+			if task.Parked != wasParked {
+				_ = app.Store.Save(&task)
+			}
+		}
 	}
-	if app.Config.NotificationsEnabled() && (err != nil || task.NeedsMe) {
-		turn.Task = task
+	if app.Config.NotificationsEnabled() && turn.Chat.NeedsMe && turn.Chat.Surface != store.SurfaceOrca {
 		app.sendNotifications(ctx, []Notification{app.waitingNotification(turn)})
 	}
 }
 
-// Summarize reads the task's chat now and applies what it says, whatever the task's state.
+// Summarize reads the task's main chat now and applies what it says, whatever its state.
 func (app *App) Summarize(ctx context.Context, id string) (*store.Task, Reading, error) {
 	task, err := app.Store.Load(id)
 	if err != nil {
 		return nil, Reading{}, err
 	}
-	reading, err := app.ReadFinishedTurn(ctx, *task)
+	session, found := app.currentSession(*task)
+	if !found {
+		return nil, Reading{}, errors.New("no chat to read")
+	}
+	reading, err := app.ReadFinishedTurn(ctx, *task, session.chat)
 	if err != nil {
 		return nil, Reading{}, err
 	}
-	updated, err := app.applyReading(task.ID, reading, task.LastTouched, "summary")
-	return updated, reading, err
+	basedOn := session.chat.ReadingBasedOn
+	if session.hasTranscript && session.summary.LastActivity.After(basedOn) {
+		basedOn = session.summary.LastActivity
+	}
+	updated, _, err := app.applyChatReading(task.ID, session.chat.ID, reading, basedOn, "summary")
+	return &updated, reading, err
 }
 
 // WaitForSummaries blocks until background readings are done (tests and shutdown).

@@ -85,29 +85,42 @@ func NeedsYouText(board Board) string {
 	return ""
 }
 
-// pendingNotifications are the agents that started waiting in this sync and the tasks
-// whose wake time has passed. Keys name the exact turn or wake time, so each is sent once.
+// pendingNotifications are the chats that became the person's move without a reading, the
+// tasks whose wake time has passed, and the chats whose own check-back time has passed. Keys
+// name the exact turn or time, so each is sent once. Chats in Orca get no "your move" alert:
+// Orca sends its own, to the desktop and the phone.
 func (app *App) pendingNotifications(result SyncResult, board Board) []Notification {
 	var notifications []Notification
 	for _, turn := range result.NowWaiting {
-		notifications = append(notifications, app.waitingNotification(turn))
+		if turn.Chat.Surface != store.SurfaceOrca {
+			notifications = append(notifications, app.waitingNotification(turn))
+		}
 	}
 	now := app.Now()
 	for _, section := range board.Sections {
 		for _, ranked := range section.Tasks {
 			task := ranked.Task
-			if task.WakeAt == nil || task.WakeAt.After(now) {
-				continue
+			if task.WakeAt != nil && !task.WakeAt.After(now) {
+				notifications = append(notifications, Notification{
+					Key:      task.ID + ":woke:" + task.WakeAt.UTC().Format(time.RFC3339),
+					Subtitle: task.Title + " woke up",
+					Body:     valueOr(task.NextAction, valueOr(task.StatusLine, "Back on your list.")),
+				})
 			}
-			body := task.NextAction
-			if body == "" {
-				body = valueOr(task.StatusLine, "Back on your list.")
+			for _, chat := range ranked.Chats {
+				if chat.CheckBackAt == nil || chat.CheckBackAt.After(now) {
+					continue
+				}
+				subtitle := task.Title + ": time to check back"
+				if len(ranked.Chats) >= 2 {
+					subtitle = task.Title + " (" + chat.Name + "): time to check back"
+				}
+				notifications = append(notifications, Notification{
+					Key:      task.ID + ":" + chat.ID + ":woke:" + chat.CheckBackAt.UTC().Format(time.RFC3339),
+					Subtitle: subtitle,
+					Body:     valueOr(chat.NextAction, valueOr(chat.StatusLine, "Back on your list.")),
+				})
 			}
-			notifications = append(notifications, Notification{
-				Key:      task.ID + ":woke:" + task.WakeAt.UTC().Format(time.RFC3339),
-				Subtitle: task.Title + " woke up",
-				Body:     body,
-			})
 		}
 	}
 	return notifications

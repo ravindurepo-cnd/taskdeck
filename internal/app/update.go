@@ -60,6 +60,7 @@ func (app *App) LogUpdate(id string, request UpdateRequest) (*store.Task, error)
 	task.Parked = false
 	task.WakeAt = request.CheckBack
 	task.LastTouched = app.Now()
+	task.StatusAt = task.LastTouched
 	if err := app.Store.Save(task); err != nil {
 		return nil, err
 	}
@@ -228,6 +229,7 @@ func (app *App) EditTask(id string, request EditRequest) (*store.Task, error) {
 	}
 	if request.NextAction != nil {
 		task.NextAction = strings.TrimSpace(*request.NextAction)
+		task.StatusAt = app.Now()
 		changed["next_action"] = task.NextAction
 	}
 	if request.ClearDue {

@@ -241,7 +241,8 @@ func countText(count int, singular, plural string) string {
 }
 
 // inProgressReason says what an in-progress task is doing, and only claims an agent is working
-// while a chat is actually mid-turn. Without chats it reads the task's own agent state.
+// while a chat is actually mid-turn. The check-back time is the task's own or its chats'
+// soonest; without chats it reads the task's own agent state.
 func inProgressReason(task Task, chats []Chat, now time.Time, age time.Duration) string {
 	working := 0
 	for _, chat := range chats {
@@ -249,17 +250,26 @@ func inProgressReason(task Task, chats []Chat, now time.Time, age time.Duration)
 			working++
 		}
 	}
+	checkBack, waitingOn := task.WakeAt, task.WaitingOn
+	for _, chat := range chats {
+		if chat.CheckBackAt != nil && (checkBack == nil || chat.CheckBackAt.Before(*checkBack)) {
+			checkBack = chat.CheckBackAt
+		}
+		if waitingOn == "" {
+			waitingOn = chat.WaitingOn
+		}
+	}
 	switch {
-	case task.WakeAt != nil:
-		return "back " + timeutil.FormatCheckBack(*task.WakeAt, now)
+	case checkBack != nil:
+		return "back " + timeutil.FormatCheckBack(*checkBack, now)
 	case len(chats) >= 2 && working > 0:
 		return fmt.Sprintf("%d chats · %d working", len(chats), working)
 	case len(chats) == 1 && working == 1:
 		return "agent working"
 	case len(chats) == 0 && task.AgentState == AgentWorking:
 		return "agent working"
-	case task.WaitingOn != "":
-		return "waiting on " + task.WaitingOn
+	case waitingOn != "":
+		return "waiting on " + waitingOn
 	}
 	return "updated " + timeutil.FormatAge(age) + " ago"
 }

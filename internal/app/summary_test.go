@@ -63,10 +63,10 @@ func TestFinishedTurnReadAsMyMoveFillsNextActionAndAlerts(t *testing.T) {
 	application, task, sent := finishedTurnApp(t, `{"status": "CircleCI is ready to release",
 		"next_action": "Release the hold in CircleCI", "whose_move": "me", "waiting_on": "", "check_back_minutes": null}`, nil)
 	refreshAndWait(t, application)
-	updated := loadTask(t, application, task.ID)
+	updated := mainChatOf(t, application, task.ID)
 	if updated.StatusLine != "CircleCI is ready to release" || updated.NextAction != "Release the hold in CircleCI" ||
-		!updated.NeedsMe || updated.AgentState != store.AgentIdle {
-		t.Errorf("task = %+v", updated)
+		!updated.NeedsMe || updated.State != store.ChatDone {
+		t.Errorf("chat = %+v", updated)
 	}
 	if len(*sent) != 1 || (*sent)[0].Body != "Release the hold in CircleCI" {
 		t.Errorf("sent = %+v", *sent)
@@ -77,12 +77,13 @@ func TestFinishedTurnReadAsWaitingSetsCheckBackWithoutAlert(t *testing.T) {
 	application, task, sent := finishedTurnApp(t, `{"status": "Waiting for CircleCI after release",
 		"next_action": "", "whose_move": "others", "waiting_on": "CircleCI", "check_back_minutes": 20}`, nil)
 	refreshAndWait(t, application)
-	updated := loadTask(t, application, task.ID)
-	if updated.NeedsMe || updated.WaitingOn != "CircleCI" || updated.WakeAt == nil ||
-		!updated.WakeAt.Equal(testNow.Add(20*time.Minute)) {
-		t.Errorf("task = %+v", updated)
+	updated := mainChatOf(t, application, task.ID)
+	if updated.NeedsMe || updated.WaitingOn != "CircleCI" || updated.CheckBackAt == nil ||
+		!updated.CheckBackAt.Equal(testNow.Add(20*time.Minute)) {
+		t.Errorf("chat = %+v", updated)
 	}
-	if group, reason := store.Classify(*updated, testNow, 24*time.Hour); group != store.GroupInProgress || reason != "back 00:49" {
+	if group, reason, _ := store.ClassifyWithChats(*loadTask(t, application, task.ID), chatsOf(t, application, task.ID),
+		testNow, 24*time.Hour); group != store.GroupInProgress || reason != "back 00:49" {
 		t.Errorf("group = %s, reason = %q", group.Title(), reason)
 	}
 	if len(*sent) != 0 {
@@ -96,23 +97,8 @@ func TestFailedReadingStillAlerts(t *testing.T) {
 	if len(*sent) != 1 || !strings.Contains(eventNames(t, application, task.ID), "summary_failed") {
 		t.Errorf("sent = %+v, events = %s", *sent, eventNames(t, application, task.ID))
 	}
-	if updated := loadTask(t, application, task.ID); !updated.NeedsMe || !strings.HasPrefix(updated.StatusLine, "Pushed.") {
+	if updated := mainChatOf(t, application, task.ID); !updated.NeedsMe || !strings.HasPrefix(updated.StatusLine, "Pushed.") {
 		t.Errorf("fallback status not kept: %+v", updated)
-	}
-}
-
-func TestReadingDoesNotOverwriteAnUpdateMadeMeanwhile(t *testing.T) {
-	application := newTestApp(t)
-	task := createTask(t, application, store.Task{Title: "Raced"})
-	basedOn := task.LastTouched
-	if _, err := application.LogUpdate(task.ID, UpdateRequest{Text: "my own words", Turn: TurnOthers}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := application.applyReading(task.ID, Reading{Status: "model words", WhoseMove: MoveMine}, basedOn, "summary"); err == nil {
-		t.Error("a stale reading was applied")
-	}
-	if updated := loadTask(t, application, task.ID); updated.StatusLine != "my own words" || updated.NeedsMe {
-		t.Errorf("task = %+v", updated)
 	}
 }
 

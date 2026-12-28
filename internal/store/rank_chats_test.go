@@ -98,6 +98,18 @@ func TestInProgressCountsWorkingChats(t *testing.T) {
 	}
 }
 
+func TestInProgressShowsAChatsCheckBackAndWait(t *testing.T) {
+	later := now.Add(20 * time.Minute)
+	chats := []Chat{liveChat("c1", func(chat *Chat) { chat.CheckBackAt, chat.WaitingOn = &later, "CircleCI" })}
+	if _, reason, _ := ClassifyWithChats(freshTask("a"), chats, now, day); reason != "back 00:49" {
+		t.Errorf("reason = %q", reason)
+	}
+	waiting := []Chat{liveChat("c1", func(chat *Chat) { chat.WaitingOn = "CircleCI" })}
+	if _, reason, _ := ClassifyWithChats(freshTask("b"), waiting, now, day); reason != "waiting on CircleCI" {
+		t.Errorf("reason = %q", reason)
+	}
+}
+
 func TestShownStatusPrefersTheNeedingChat(t *testing.T) {
 	chats := []Chat{
 		liveChat("c1", func(chat *Chat) { chat.Main, chat.StatusLine = true, "A" }),
