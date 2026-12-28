@@ -188,6 +188,7 @@ func (app *App) startChat(ctx context.Context, task store.Task, chat store.Chat,
 	if err != nil {
 		return chat, OpenedChat{}, err
 	}
+	chat.Agent = agent.Kind()
 	if chat.SessionID == "" {
 		chat.SessionID = NewSessionID()
 	}

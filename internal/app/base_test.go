@@ -118,3 +118,33 @@ func chatCallerInRepo(t *testing.T) (*App, Caller) {
 	}
 	return application, Caller{Task: *task, Chat: chat}
 }
+
+func TestBaseBranchesMatchThroughSymlinks(t *testing.T) {
+	application := newTestApp(t)
+	answerRemoteHead(application, "")
+	linked := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	application.Config.BaseBranches = map[string]string{linked: "main"}
+	if base, _, err := application.resolveBase(context.Background(), resolved, ""); err != nil || base != "main" {
+		t.Errorf("base = %q, err = %v (config key %s, repo %s)", base, err, linked, resolved)
+	}
+}
+
+func TestStartedChatNamesItsAgent(t *testing.T) {
+	application, caller := chatCallerInRepo(t)
+	result, err := application.Add(context.Background(), AddRequest{Title: "Backfill", Kind: store.KindCode, Base: "main",
+		Brief: "Goal: backfill", Caller: &caller})
+	if err != nil || !strings.Contains(result.Message, "Backfill on backfill from main") {
+		t.Errorf("message = %q, err = %v", result.Message, err)
+	}
+	if chats := chatsOf(t, application, result.Task.ID); chats[0].Agent != store.AgentClaude {
+		t.Errorf("chat = %+v", chats[0])
+	}
+	plain, _ := application.Add(context.Background(), AddRequest{Title: "Plain", Kind: store.KindCode, Repo: "/typed"})
+	if !strings.Contains(plain.Message, "claude is running") {
+		t.Errorf("message = %q", plain.Message)
+	}
+}
