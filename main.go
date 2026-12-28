@@ -9,10 +9,12 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"taskdeck/internal/app"
+	"taskdeck/internal/rpc"
 	"taskdeck/internal/timeutil"
 	"taskdeck/internal/tui"
 )
@@ -46,6 +48,8 @@ const usage = `usage:
   taskdeck handoff [--task <id>] [--brief -|<file>]
                                  replace this chat with a fresh one from a brief
   taskdeck skill install         teach agents the commands above
+  taskdeck rpc                   serve the board and actions as JSON lines on stdin/stdout
+                                 (for the Orca panel)
   taskdeck sync                  refresh every chat from Claude Code, Orca and transcripts
   taskdeck doctor                check tmux, claude, git; report broken tasks
   taskdeck brief <id>            rewrite the task's brief.md now (park does this when due)
@@ -100,6 +104,11 @@ func run(arguments []string) int {
 		return runHandoff(application, rest)
 	case "skill":
 		return runSkill(rest)
+	case "rpc":
+		if err := rpc.Serve(context.Background(), rpc.NewEngine(application), os.Stdin, os.Stdout, 5*time.Second); err != nil {
+			return fail(err)
+		}
+		return 0
 	case "sync":
 		return runSync(application)
 	case "doctor":
