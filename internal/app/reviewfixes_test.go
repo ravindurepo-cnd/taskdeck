@@ -375,3 +375,20 @@ func putChat(t *testing.T, application *App, taskID string, chat store.Chat) {
 		t.Fatal(err)
 	}
 }
+
+func TestDiscoveryNeverSearchesAFolderTheChatOnlyStartedIn(t *testing.T) {
+	application := newTestApp(t)
+	parent := t.TempDir()
+	task, _ := codeTaskWithMainChat(t, application, false, func(chat *store.Chat) {
+		chat.Directory, chat.Branch = parent, ""
+	})
+	claudetest.Write(t, application.ClaudeProjectsRoot, parent, "44444444-4444-4444-8444-444444444444",
+		claudetest.UserPrompt("another task's work", testNow.Add(-time.Minute)))
+	if _, err := application.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if chats := chatsOf(t, application, task.ID); len(chats) != 1 || chats[0].SessionID != firstSessionID ||
+		len(chats[0].PreviousSessions) != 0 {
+		t.Errorf("a session from a shared parent folder was filed under the task: %+v", chats)
+	}
+}

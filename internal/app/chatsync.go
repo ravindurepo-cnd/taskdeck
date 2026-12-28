@@ -156,6 +156,10 @@ func (app *App) discoverChats(task store.Task, chats []store.Chat) ([]store.Chat
 	return chats, placed
 }
 
+// discoveryDirectories are the folders searched for new sessions: the task's worktree and the
+// worktrees taskdeck made for its chats (a chat with its own branch). A folder a chat only
+// started in, such as the parent of many worktrees, is never searched, since other tasks'
+// sessions start there too; nor is the repo itself.
 func (app *App) discoveryDirectories(task store.Task, chats []store.Chat) []string {
 	repo := ""
 	if task.Repo != nil {
@@ -174,7 +178,9 @@ func (app *App) discoveryDirectories(task store.Task, chats []store.Chat) []stri
 		add(*task.Worktree)
 	}
 	for _, chat := range store.LiveChats(chats) {
-		add(chat.Directory)
+		if chat.Branch != "" {
+			add(chat.Directory)
+		}
 	}
 	return directories
 }
