@@ -22,6 +22,10 @@ type AddRequest struct {
 	Priority           int
 	Repo               string
 	StartInvestigation bool
+	TicketKey          string
+	Base               string
+	Brief              string
+	Caller             *Caller
 }
 
 // AddResult reports what Add created; Message says where the agent's window is.

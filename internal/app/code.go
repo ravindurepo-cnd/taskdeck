@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"taskdeck/internal/config"
+	"taskdeck/internal/orca"
 	"taskdeck/internal/runner"
 	"taskdeck/internal/store"
 )
@@ -66,10 +67,19 @@ func (app *App) SuggestedRepo() string {
 	return ""
 }
 
-// addCodeTask creates a branch and worktree next to the repo, the task folder, and a tmux
-// window running claude in the worktree, with the investigation prompt when asked for.
+// addCodeTask creates a branch and worktree for the task (through Orca, as a top-level
+// workspace, when new chats start in Orca), the task folder, and its main chat, started with the
+// brief, the investigation prompt, or nothing. Run from a chat, the repo defaults to the caller
+// chat's repo, the task records where it was split from, and the branch must start from the
+// repo's base; otherwise a missing base leaves the branch at the repo's current checkout.
 func (app *App) addCodeTask(ctx context.Context, request AddRequest) (AddResult, error) {
 	repo := strings.TrimSpace(request.Repo)
+	if repo == "" && request.Caller != nil {
+		callerRoot, err := app.repoRootOf(ctx, request.Caller.Task, valueOr(request.Caller.Chat.Directory, request.Caller.Task.WorkDir()))
+		if err == nil {
+			repo = callerRoot
+		}
+	}
 	if repo == "" {
 		repo = app.RememberedRepo()
 	}
@@ -81,21 +91,27 @@ func (app *App) addCodeTask(ctx context.Context, request AddRequest) (AddResult,
 	if err != nil {
 		return AddResult{}, err
 	}
+	base, baseSource, baseErr := app.resolveBase(ctx, repoRoot, request.Base)
+	if baseErr != nil && request.Caller != nil {
+		return AddResult{}, baseErr
+	}
 	branch := Slug(request.Title)
 	if branch == "" {
 		branch = "task-" + app.Now().Format("20060102-150405")
 	}
-	worktree := filepath.Join(filepath.Dir(repoRoot), filepath.Base(repoRoot)+"-"+branch)
-	if _, err := os.Stat(worktree); err == nil {
-		return AddResult{}, fmt.Errorf("%s already exists; pick another title", worktree)
-	}
-	if _, err := app.git(ctx, "-C", repoRoot, "worktree", "add", worktree, "-b", branch); err != nil {
+	surface := app.defaultSurface(ctx)
+	worktree, orcaWorkspace, err := app.createTaskWorktree(ctx, surface.Name(), repoRoot, branch, base, request.Title)
+	if err != nil {
 		return AddResult{}, err
 	}
 	_ = config.SaveState(app.Home, config.State{LastRepo: repoRoot})
 	task := app.newTask(request)
 	task.Worktree = &worktree
 	task.Repo = &repoRoot
+	task.Ticket = strings.TrimSpace(request.TicketKey)
+	if request.Caller != nil {
+		task.SplitFrom = request.Caller.Task.ID
+	}
 	task.StatusLine = "waiting for your first instruction"
 	if request.StartInvestigation {
 		task.StatusLine = "investigating the ticket"
@@ -103,40 +119,71 @@ func (app *App) addCodeTask(ctx context.Context, request AddRequest) (AddResult,
 	if err := app.Store.Create(task, app.Now()); err != nil {
 		return AddResult{}, err
 	}
-	if err := app.writeTaskNotes(task, request.Ticket); err != nil {
+	if err := app.writeTaskNotes(task, valueOr(request.Ticket, request.TicketKey)); err != nil {
 		return AddResult{Task: task}, err
 	}
 	app.logEvent(task.ID, "add", map[string]any{"kind": task.Kind, "title": task.Title,
-		"worktree": worktree, "branch": branch})
-	result, err := app.startAgent(ctx, task, request)
+		"worktree": worktree, "branch": branch, "base": base, "split_from": task.SplitFrom})
+	result, err := app.startMainChat(ctx, task, request, worktree, branch, surface.Name(), orcaWorkspace)
 	if err != nil {
 		return AddResult{Task: task}, fmt.Errorf("worktree %s is ready, but the agent did not "+
 			"start: %w", worktree, err)
 	}
+	if base != "" {
+		result.Message = fmt.Sprintf("added %s on %s from %s (%s)", task.Title, branch, base, baseSource)
+	}
 	return result, nil
 }
 
-// startAgent opens the task's window running a new claude session and shows it.
-func (app *App) startAgent(ctx context.Context, task *store.Task, request AddRequest) (AddResult, error) {
-	sessionID := NewSessionID()
-	arguments := []string{"--session-id", sessionID}
-	if request.StartInvestigation {
-		ticket := strings.TrimSpace(request.Ticket)
-		if ticket == "" {
-			ticket = task.Title
+// createTaskWorktree makes the task's branch and worktree: through Orca as a top-level
+// workspace, or with git next to the repo. An empty base branches from the repo's checkout.
+func (app *App) createTaskWorktree(ctx context.Context, surface, repoRoot, branch, base, title string) (string, string, error) {
+	if surface == store.SurfaceOrca {
+		created, err := app.Orca.CreateWorktree(ctx, orca.CreateWorktreeRequest{RepoPath: repoRoot, Name: branch,
+			BaseBranch: base, NoParent: true, DisplayName: title})
+		if err != nil {
+			return "", "", err
 		}
-		arguments = append(arguments, "--", app.investigationPrompt(ticket))
+		return created.Path, created.ID, nil
 	}
-	windowID, err := app.openTaskWindow(ctx, *task, *task.Worktree, app.claudeCommand(arguments...))
+	worktree := filepath.Join(filepath.Dir(repoRoot), filepath.Base(repoRoot)+"-"+branch)
+	if _, err := os.Stat(worktree); err == nil {
+		return "", "", fmt.Errorf("%s already exists; pick another title", worktree)
+	}
+	arguments := []string{"-C", repoRoot, "worktree", "add", worktree, "-b", branch}
+	if base != "" {
+		arguments = append(arguments, base)
+	}
+	if _, err := app.git(ctx, arguments...); err != nil {
+		return "", "", err
+	}
+	return worktree, "", nil
+}
+
+// startMainChat starts the new task's main chat in its worktree, with the brief when one was
+// given, else the investigation prompt when asked for, else no prompt.
+func (app *App) startMainChat(ctx context.Context, task *store.Task, request AddRequest, worktree, branch, surface,
+	orcaWorkspace string) (AddResult, error) {
+	chat := store.Chat{ID: "c1", Name: "main", Main: true, Directory: worktree, Branch: branch, Surface: surface,
+		OrcaWorkspace: orcaWorkspace, State: store.ChatIdle, LastActivity: app.Now()}
+	prompt := ""
+	switch {
+	case strings.TrimSpace(request.Brief) != "":
+		briefPath, err := app.saveChatBrief(task.ID, chat.ID, strings.TrimSpace(request.Brief))
+		if err != nil {
+			return AddResult{}, err
+		}
+		chat.BriefPath = briefPath
+		prompt = FirstPrompt(*task, chat, briefPath, GlossaryPaths(worktree))
+	case request.StartInvestigation:
+		prompt = app.investigationPrompt(valueOr(strings.TrimSpace(request.Ticket), task.Title))
+	}
+	started, _, err := app.startChat(ctx, *task, chat, prompt, request.Caller == nil)
 	if err != nil {
 		return AddResult{}, err
 	}
-	app.linkStartedSession(task.ID, sessionID, *task.Worktree)
-	if err := app.Tmux.Select(ctx, windowID); err != nil {
-		return AddResult{}, err
-	}
-	message := fmt.Sprintf("added %s: claude is running in %s", task.Title, *task.Worktree)
-	if !app.Tmux.Inside() {
+	message := fmt.Sprintf("added %s: %s is running in %s", task.Title, started.Agent, worktree)
+	if surface == store.SurfaceTmux && !app.Tmux.Inside() {
 		message += "; run: " + app.Tmux.AttachCommand()
 	}
 	return AddResult{Task: task, Message: message}, nil

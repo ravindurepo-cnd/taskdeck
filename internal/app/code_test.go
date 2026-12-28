@@ -77,8 +77,9 @@ func TestAddCodeTaskCreatesWorktreeAndStartsInvestigation(t *testing.T) {
 	if !ok || valueAfter(window.Arguments, "-c") != worktree {
 		t.Fatalf("window = %v", window)
 	}
-	command := window.Arguments[len(window.Arguments)-9:]
-	if command[0] != "/bin/sh" || command[4] != "/usr/local/bin/claude" || command[5] != "--session-id" {
+	command := window.Arguments[len(window.Arguments)-11:]
+	if command[0] != "/bin/sh" || command[4] != "env" || command[5] != "TASKDECK_CHAT="+result.Task.ID+"/c1" ||
+		command[6] != "/usr/local/bin/claude" || command[7] != "--session-id" {
 		t.Errorf("window command = %q", window.Arguments)
 	}
 	lastArguments := window.Arguments[len(window.Arguments)-2:]

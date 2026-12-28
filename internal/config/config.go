@@ -97,6 +97,9 @@ type Config struct {
 	SummaryModel      string `json:"summary_model"`
 	Surface           string `json:"surface,omitempty"`
 	OrcaBin           string `json:"orca_bin,omitempty"`
+	// BaseBranches names, per repo root, the branch new tickets start from when it is not the
+	// remote's default branch (for example a repo whose pull requests target main, not release).
+	BaseBranches map[string]string `json:"base_branches,omitempty"`
 }
 
 // Surfaces config.json's surface can name; "" and "auto" use Orca when it answers.
