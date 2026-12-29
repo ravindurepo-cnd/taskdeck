@@ -56,10 +56,11 @@ export function fieldsOf(kind: DialogKind): Field[] {
     case 'newTask':
       return [
         { key: 'title', label: 'Title', kind: 'text' },
+        { key: 'kind', label: 'Kind', kind: 'choice', options: [{ value: 'code', label: 'Code' }, { value: 'review', label: 'Review' }, { value: 'email', label: 'Email' }, { value: 'other', label: 'Other' }] },
         { key: 'ticket', label: 'Ticket', kind: 'text', placeholder: 'e.g. PSUP-3200 (optional)' },
-        { key: 'repo', label: 'Repo folder', kind: 'text', placeholder: 'leave empty for your last repo' },
-        { key: 'base', label: 'Start from branch', kind: 'text', placeholder: "leave empty for the repo's default" },
-        { key: 'brief', label: 'Brief', kind: 'multiline', placeholder: briefPlaceholder }
+        { key: 'repo', label: 'Repo folder (code)', kind: 'text', placeholder: 'leave empty for your last repo' },
+        { key: 'base', label: 'Start from branch (code)', kind: 'text', placeholder: "leave empty for the repo's default" },
+        { key: 'brief', label: 'Brief (code)', kind: 'multiline', placeholder: briefPlaceholder }
       ]
     case 'handoff':
       return [{ key: 'brief', label: 'Brief', kind: 'multiline', placeholder: 'leave empty and taskdeck writes it from the chat' }]
@@ -104,6 +105,9 @@ export function requestFor(kind: DialogKind, values: Record<string, string>, row
     case 'newTask':
       if (value('title') === '') {
         return { error: 'Give the task a title' }
+      }
+      if (value('kind') !== 'code') {
+        return { method: 'task.new', params: { title: value('title'), kind: value('kind') || 'other', ticket: value('ticket') } }
       }
       return { method: 'task.new', params: { title: value('title'), kind: 'code', ticket: value('ticket'), repo: value('repo'), base: value('base'), brief: value('brief') } }
     case 'handoff':

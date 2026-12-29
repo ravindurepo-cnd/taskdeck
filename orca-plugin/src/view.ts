@@ -74,7 +74,8 @@ function renderCounts(board: BoardView | null): string {
   return `<header class="counts"><b>taskdeck</b>` +
     `<span class="${needsYou > 0 ? 'attention' : ''}">${needsYou.toLocaleString('en-US')} need you</span>` +
     `<span>${countOf('IN PROGRESS').toLocaleString('en-US')} in progress</span>` +
-    `<span>${countOf('PARKED').toLocaleString('en-US')} parked</span></header>`
+    `<span>${countOf('PARKED').toLocaleString('en-US')} parked</span>` +
+    `<span class="actions"><button data-action="a">+ New task</button><button data-action="c">✦ Ask</button></span></header>`
 }
 
 function renderList(state: PanelState): string {

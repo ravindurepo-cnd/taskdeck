@@ -11,6 +11,9 @@ export const engineMethods = new Set([
   'assistant.open', 'assistant.clear', 'hint.refresh'
 ])
 
+/** How long a panel's call may run: slow actions (a handoff writing its brief, a new task's worktree) take a minute or more, and Orca stops waiting for a panel at 120 seconds. */
+export const panelCallTimeoutMilliseconds = 110000
+
 /** The key Orca gives this plugin when it is loaded from a development folder. */
 const developmentPluginKey = 'local.taskdeck'
 const defaultProgram = '~/.local/bin/taskdeck'
@@ -104,15 +107,15 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (!input || !engineMethods.has(input.method)) {
       throw refusal(`taskdeck has no ${input?.method ?? 'such'} action`)
     }
-    return client.call(input.method, input.params ?? {})
+    return client.call(input.method, input.params ?? {}, panelCallTimeoutMilliseconds)
   })
   orca.panels.handle('taskdeck.status', () => ({ status: client.status, board: lastBoard }))
   for (const event of workspaceEvents) {
     orca.events.on(event, askForRefresh)
   }
   orca.commands.register('taskdeck.open', () => {
-    const cli = process.env.ORCA_CLI_COMMAND || 'orca'
-    const opener = spawn(cli, ['plugin', 'open', developmentPluginKey, '--panel', 'home'], { stdio: 'ignore', detached: true })
+    const orcaProgram = process.env.ORCA_CLI_COMMAND || 'orca'
+    const opener = spawn(orcaProgram, ['plugin', 'open', developmentPluginKey, '--panel', 'home'], { stdio: 'ignore', detached: true })
     opener.on('error', (error: Error) => orca.log(`could not open the panel: ${error.message}`))
     opener.unref()
     return { opened: true }

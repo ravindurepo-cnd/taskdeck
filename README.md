@@ -139,7 +139,8 @@ Orca's status bar.
   Orca terminal, so it shows in Orca's phone app.
 - **Chats in folders Orca doesn't list** (such as `.claude/worktrees/…`) open in the Orca
   workspace that contains the folder.
-- **Alerts** show as Orca notifications while the panel's helper runs.
+- **Alerts** show as Orca notifications when the panel's helper is the taskdeck process doing
+  background work (the first one started); otherwise they come as macOS notifications.
 - **✦ Ask** opens in an Orca terminal; add the `~/.taskdeck` folder to Orca once for that.
 - The panel finds taskdeck at `~/.local/bin/taskdeck`; change it under the plugin's settings.
 - `taskdeck doctor` says when Orca is too old for the panel.

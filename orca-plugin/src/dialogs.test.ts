@@ -20,10 +20,13 @@ test('new chat needs a name and a brief', () => {
     { method: 'chat.new', params: { task: 't1', name: 'api fix', sameWorktree: true, brief: 'Goal: x' } })
 })
 
-test('new task defaults to code', () => {
+test('new task takes its kind, other by default as in the terminal home', () => {
   assert.deepEqual(requestFor('newTask', { title: '' }, undefined), { error: 'Give the task a title' })
-  assert.deepEqual(requestFor('newTask', { title: 'Backfill', ticket: 'PSUP-3200' }, undefined),
+  assert.deepEqual(requestFor('newTask', { title: 'Reply to Priya' }, undefined),
+    { method: 'task.new', params: { title: 'Reply to Priya', kind: 'other', ticket: '' } })
+  assert.deepEqual(requestFor('newTask', { title: 'Backfill', kind: 'code', ticket: 'PSUP-3200' }, undefined),
     { method: 'task.new', params: { title: 'Backfill', kind: 'code', ticket: 'PSUP-3200', repo: '', base: '', brief: '' } })
+  assert.ok(fieldsOf('newTask').some((field) => field.key === 'kind' && field.kind === 'choice'))
 })
 
 test('handoff from a task row hands off the main chat', () => {

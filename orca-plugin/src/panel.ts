@@ -3,6 +3,7 @@ import { renderHome, initialState, selectedRow, savedKeys, type PanelState } fro
 import { keepSelection, moveSelection, rowKey, rowsOf, selectByNumber } from './model.ts'
 import { actionForKey, type Action } from './keys.ts'
 import { requestFor, type DialogKind } from './dialogs.ts'
+import { routeKey, shouldLoadCard } from './panelrules.ts'
 import type { BoardView, CardView, EngineStatus } from './protocol.ts'
 
 /** The part of Orca's frame API the panel uses. */
@@ -23,31 +24,76 @@ let state: PanelState = initialState(window.localStorage)
 let cardTimer: ReturnType<typeof setTimeout> | null = null
 let messageTimer: ReturnType<typeof setTimeout> | null = null
 let lastClick = { key: '', at: 0 }
+let cardFailedFor = ''
+let scrolledTo = ''
+let dialogJustOpened = false
 const root = document.getElementById('root') ?? document.body
 
-/** Draws the state and puts the caret back where the person was typing. */
-function render(): void {
-  root.innerHTML = renderHome(state)
-  if (state.dialog) {
-    const field = root.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-field="${state.dialog.focus}"]`) ??
-      root.querySelector<HTMLInputElement | HTMLTextAreaElement>('[data-field]')
-    field?.focus()
-    field?.setSelectionRange(field.value.length, field.value.length)
-  } else if (state.filtering) {
-    const filter = root.querySelector<HTMLInputElement>('#filter')
-    filter?.focus()
-    filter?.setSelectionRange(filter.value.length, filter.value.length)
+/** The selector that finds the same control again after the panel is redrawn. */
+function selectorOf(element: Element | null): string {
+  if (!(element instanceof HTMLElement) || !root.contains(element)) {
+    return ''
   }
-  root.querySelector('.row.selected')?.scrollIntoView({ block: 'nearest' })
+  const data = element.dataset
+  if (data.field) {
+    return `[data-field="${data.field}"]`
+  }
+  if (data.choice) {
+    return `[data-choice="${data.choice}"][data-value="${CSS.escape(data.value ?? '')}"]`
+  }
+  if (data.dialog) {
+    return `[data-dialog="${data.dialog}"]`
+  }
+  if (data.action) {
+    return `[data-action="${CSS.escape(data.action)}"]`
+  }
+  return element.id === 'filter' ? '#filter' : ''
+}
+
+/** Draws the state, keeping focus, the caret and a text box's scroll where the person left them; the list scrolls only when the selection moves. */
+function render(): void {
+  const active = document.activeElement
+  const selector = selectorOf(active)
+  const text = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null
+  const caret = text ? [text.selectionStart ?? 0, text.selectionEnd ?? 0] : null
+  const textScroll = text ? text.scrollTop : 0
+  root.innerHTML = renderHome(state)
+  let target = selector ? root.querySelector<HTMLElement>(selector) : null
+  let caretAtEnd = false
+  if (!target && state.dialog && dialogJustOpened) {
+    target = root.querySelector<HTMLElement>('[data-field]')
+    caretAtEnd = true
+  }
+  if (!target && state.filtering) {
+    target = root.querySelector<HTMLElement>('#filter')
+    caretAtEnd = true
+  }
+  dialogJustOpened = false
+  target?.focus()
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+    const [start, end] = caretAtEnd || !caret ? [target.value.length, target.value.length] : caret
+    target.setSelectionRange(start, end)
+    target.scrollTop = textScroll
+  }
+  if (state.selectedKey !== scrolledTo) {
+    root.querySelector('.row.selected')?.scrollIntoView({ block: 'nearest' })
+    scrolledTo = state.selectedKey
+  }
+}
+
+function taskOf(key: string): string {
+  return key.split('/')[0]
 }
 
 function update(changes: Partial<PanelState>): void {
-  const previousTask = state.selectedKey.split('/')[0]
+  const previousTask = taskOf(state.selectedKey)
   state = { ...state, ...changes }
   window.localStorage.setItem(savedKeys.selectedKey, state.selectedKey)
   window.localStorage.setItem(savedKeys.showRetired, String(state.showRetired))
   render()
-  if (state.selectedKey.split('/')[0] !== previousTask || !state.card) {
+  const taskId = taskOf(state.selectedKey)
+  if (shouldLoadCard({ taskId, previousTaskId: previousTask, hasCard: state.card?.taskId === taskId,
+    running: state.status.state === 'running', failedTaskId: cardFailedFor })) {
     loadCardSoon()
   }
 }
@@ -89,18 +135,23 @@ function loadCardSoon(): void {
     }
     try {
       const card = await call('task.get', { task: taskId }) as CardView
-      if (state.selectedKey.split('/')[0] === taskId) {
+      cardFailedFor = ''
+      if (taskOf(state.selectedKey) === taskId) {
         update({ card })
       }
     } catch (error) {
+      cardFailedFor = taskId
       showMessage((error as Error).message, true)
     }
   }, cardWaitMilliseconds)
 }
 
 function showBoard(board: BoardView): void {
+  cardFailedFor = ''
   update({ board, selectedKey: keepSelection(state.selectedKey, rowsOf(board, state.filter)) })
-  loadCardSoon()
+  if (state.status.state === 'running') {
+    loadCardSoon()
+  }
 }
 
 function openDialog(kind: DialogKind): void {
@@ -113,6 +164,10 @@ function openDialog(kind: DialogKind): void {
   if (kind === 'newChat') {
     values.where = 'own'
   }
+  if (kind === 'newTask') {
+    values.kind = 'other'
+  }
+  dialogJustOpened = true
   update({ dialog: { kind, values, error: '', focus: '' } })
 }
 
@@ -160,32 +215,32 @@ function perform(action: Action): void {
 }
 
 function handleKey(event: KeyboardEvent): void {
-  if (event.metaKey || event.ctrlKey || event.altKey) {
-    if (state.dialog && event.key === 'Enter') {
-      event.preventDefault()
-      submitDialog()
-    }
-    return
-  }
-  if (state.dialog) {
-    if (event.key === 'Escape') {
+  const target = event.target instanceof HTMLElement ? event.target : null
+  const route = routeKey({ key: event.key, targetTag: target?.tagName ?? 'BODY', inDialog: state.dialog !== null,
+    modified: event.metaKey || event.ctrlKey || event.altKey })
+  switch (route) {
+    case 'cancel':
       event.preventDefault()
       update({ dialog: null })
-    } else if (event.key === 'Enter' && !(event.target instanceof HTMLTextAreaElement)) {
+      return
+    case 'submit':
       event.preventDefault()
       submitDialog()
-    }
-    return
-  }
-  if (state.filtering) {
-    if (event.key === 'Escape') {
+      return
+    case 'keep-filter':
       event.preventDefault()
-      update({ filtering: false, filter: '' })
-    } else if (event.key === 'Enter') {
-      event.preventDefault()
+      target?.blur()
       update({ filtering: false })
-    }
-    return
+      return
+    case 'clear-filter':
+      event.preventDefault()
+      target?.blur()
+      update({ filtering: false, filter: '' })
+      return
+    case 'action':
+      break
+    default:
+      return
   }
   if (event.key === 'Escape') {
     update({ filter: '', message: null })
@@ -195,6 +250,12 @@ function handleKey(event: KeyboardEvent): void {
   if (action.kind !== 'none') {
     event.preventDefault()
     perform(action)
+  }
+}
+
+function handleFocus(event: FocusEvent): void {
+  if (event.target instanceof HTMLElement && event.target.id === 'filter' && !state.filtering) {
+    update({ filtering: true })
   }
 }
 
@@ -252,6 +313,7 @@ async function start(): Promise<void> {
   document.addEventListener('keydown', handleKey)
   document.addEventListener('input', handleInput)
   document.addEventListener('click', handleClick)
+  document.addEventListener('focusin', handleFocus)
   orcaFrame.plugin.on('board.changed', (board) => showBoard(board as BoardView))
   orcaFrame.plugin.on('engine.status', (status) => update({ status: status as EngineStatus }))
   try {
@@ -262,7 +324,7 @@ async function start(): Promise<void> {
     }
     showBoard(await call('board.get', {}) as BoardView)
   } catch (error) {
-    update({ status: { state: 'failed', message: (error as Error).message } })
+    showMessage((error as Error).message, true)
   }
 }
 

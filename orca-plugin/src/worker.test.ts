@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker.ts'
-import { engineEnvironment } from './worker.ts'
+import { engineEnvironment, panelCallTimeoutMilliseconds } from './worker.ts'
 
 const fakeTaskdeck = fileURLToPath(new URL('../test/fake-taskdeck.mjs', import.meta.url))
 
@@ -47,6 +47,10 @@ async function mountWithFake(environment: Record<string, string> = {}) {
   mounted = worker
   return { worker, log }
 }
+
+test('panel calls wait long enough for slow actions, within what Orca allows', () => {
+  assert.ok(panelCallTimeoutMilliseconds > 60000 && panelCallTimeoutMilliseconds < 120000, String(panelCallTimeoutMilliseconds))
+})
 
 test('gives the engine a full PATH', () => {
   assert.equal(engineEnvironment({ PATH: '/usr/bin' }, '/Users/me').PATH, '/Users/me/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin')

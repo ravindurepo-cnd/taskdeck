@@ -26,7 +26,8 @@ const stopWaitMilliseconds = 2000
 /**
  * Runs `taskdeck rpc` and talks to it in JSON lines: calls answered by id, notifications it
  * pushes, and a restart after it exits, waiting longer each time until a run lasts a minute. A
- * program that cannot be found is reported once and not restarted.
+ * program that cannot be found is reported once and not restarted. A write to an engine that is
+ * exiting is dropped; its calls fail when it closes.
  */
 export class RpcClient {
   options: RpcClientOptions
@@ -118,6 +119,7 @@ export class RpcClient {
       this.rejectAll(message)
       this.setStatus({ state: 'failed', message })
     })
+    child.stdin?.on('error', () => {})
     child.stdout?.setEncoding('utf8')
     child.stdout?.on('data', (chunk: string) => this.read(chunk))
     child.stderr?.setEncoding('utf8')

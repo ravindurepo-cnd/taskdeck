@@ -64,6 +64,20 @@ test('rejects pending calls when the engine exits, then restarts it', async () =
   await client.stop()
 })
 
+test('survives writing to an engine that is dying', async () => {
+  const client = fakeClient([10])
+  client.start()
+  await client.call('echo')
+  const restarting = nextStatus(client, 'restarting')
+  client.call('crash').catch(() => {})
+  const writes = Array.from({ length: 200 }, () => client.call('echo', { filler: 'x'.repeat(4096) }).catch(() => 'rejected'))
+  await Promise.all(writes)
+  await restarting
+  await nextStatus(client, 'running')
+  assert.deepEqual(await client.call('echo', { alive: true }), { alive: true })
+  await client.stop()
+})
+
 test('reports a missing program and does not restart it', async () => {
   const client = new RpcClient({ command: '/nowhere/taskdeck', args: ['rpc'], environment: {}, restartDelaysMilliseconds: [10] })
   const failed = nextStatus(client, 'failed')

@@ -53,6 +53,12 @@ test('escapes text', () => {
   assert.equal(escapeHtml(`a&b"c'`), 'a&amp;b&quot;c&#39;')
 })
 
+test('New task and Ask are always on screen', () => {
+  const html = renderHome(state({ board: { needsYou: 0, problems: null, sections: [] }, selectedKey: '', card: null }))
+  assert.match(html, /data-action="a"[^>]*>\+ New task</)
+  assert.match(html, /data-action="c"[^>]*>✦ Ask</)
+})
+
 test('restores the selected row after a reload', () => {
   const saved: Record<string, string> = { 'taskdeck.selectedKey': 't1/c2', 'taskdeck.showRetired': 'true' }
   const restored = initialState({ getItem: (key: string) => saved[key] ?? null })
