@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make Orca the main place to use taskdeck: a taskdeck panel in Orca's sidebar with the same list, card, keys and actions as the terminal home, chats that open (and move) into Orca terminals so Orca's phone app sees them, a "N need you" status bar item, and alerts shown through Orca.
+**Goal:** Chats open where you are (terminal or Orca), and Orca becomes the main place to use taskdeck: a taskdeck panel in Orca's sidebar with the same list, card, keys and actions as the terminal home, chats that open (and move) into Orca terminals so Orca's phone app sees them, a "N need you" status bar item, and alerts shown through Orca.
 
 **Architecture:** The Go engine stays the only brain. An Orca plugin (`orca-plugin/`, TypeScript, no build step) has a worker that runs `taskdeck rpc --surface orca` and relays between it and an HTML panel. The engine learns to open any chat in Orca when asked (including chats in folders Orca does not list, through the enclosing Orca workspace), to move a chat out of taskdeck's tmux window into Orca, and to push alerts to the face.
 
@@ -11,10 +11,11 @@
 **Spec:** `docs/superpowers/specs/2026-12-17-chats-engine-and-orca-panel-design.md` (6.7, 6.8, 6.10; phases in 6.11). Orca facts are from Orca's own docs at v1.4.324 (`docs/reference/plugin-*.md` in stablyai/orca), read 12/28/26.
 
 **Decisions beyond the spec (rulings, for the owner):**
-1. The panel is an `html` panel, not a `components` panel: components panels cannot take custom keys (j/k, 1-9, letters), and the spec requires the terminal home's keys. Pure logic lives in separate modules tested with `node:test`.
-2. In the panel, Enter opens every chat in Orca. A chat in a folder Orca does not list opens in a terminal of the deepest Orca workspace that contains the folder, started with `cd <folder>`. A chat whose agent still runs in taskdeck's tmux window is not opened twice: the panel says so and `m` moves it (closes the tmux window, resumes in Orca). A working chat is never moved.
-3. Orca write-back (comment, unread dot, completed) only touches workspaces a chat owns (its folder is the workspace), never a shared enclosing one.
-4. The worker starts the engine with `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin` in front of `PATH`, because Orca's worker environment is not a login shell.
+1. **Chats open where you are** (the owner's call, 12/29/26). Every process knows where it runs (`App.Here`: `tmux` for the terminal home and commands, `orca` for `taskdeck rpc --surface orca`). With the setting `"surface": "here"` (the new default; the old `"auto"` reads as `"here"`), opening a chat opens it where you are; `"tmux"` or `"orca"` force one place. A chat whose agent still runs in the other place is never opened twice: taskdeck says where it runs and `m` moves it (stops it there, resumes it here, same conversation). A working chat is never moved. New chats started by an agent start where that agent runs.
+2. The panel is an `html` panel, not a `components` panel: components panels cannot take custom keys (j/k, 1-9, letters), and the spec requires the terminal home's keys. Pure logic lives in separate modules tested with `node:test`.
+3. A chat in a folder Orca does not list opens in a terminal of the deepest Orca workspace that contains the folder, started with `cd <folder>`.
+4. Orca write-back (comment, unread dot, completed) only touches workspaces a chat owns (its folder is the workspace), never a shared enclosing one.
+5. The worker starts the engine with `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin` in front of `PATH`, because Orca's worker environment is not a login shell.
 
 ## Global Constraints
 
@@ -30,96 +31,93 @@
 
 1. The `taskdeck` program is missing or not where the setting says → the panel says "taskdeck was not found at <path>; set the taskdeck program in Orca's plugin settings", nothing hangs. (Task 4: `reports a missing taskdeck program`.)
 2. The engine process exits or crashes → pending panel calls fail with a message instead of hanging, the panel shows "taskdeck stopped; starting it again…", and the worker restarts it. (Task 3: `rejects pending calls when the engine exits, then restarts it`.)
-3. A chat whose agent runs in taskdeck's tmux window is opened from the panel → never a second agent on the same session; the panel offers `m`. (Task 1: `TestPanelNeverOpensARunningTerminalChatTwice`.)
+3. A chat whose agent runs in one place is opened from the other → never a second agent on the same session; taskdeck offers `m`. (Task 1: `TestTerminalNeverOpensAChatRunningInOrcaTwice`, `TestOrcaNeverOpensAChatRunningInTheTerminalTwice`.)
 4. The panel is hidden and shown again (Orca closes the page) → it draws the last board at once and keeps the selected row. (Task 4: `answers the last board to a reopened panel`; Task 6: `restores the selected row after a reload`.)
-5. A chat folder no Orca workspace contains → a clear message, and the chat still opens from the terminal home. (Task 1: `TestNoOrcaWorkspaceForTheFolderIsAClearError`.)
+5. A chat folder no Orca workspace contains → a clear message, and the chat still opens from the terminal home. (Task 2: `TestNoOrcaWorkspaceForTheFolderIsAClearError`.)
 
 ---
 
-### Task 0: Orca is new enough
+### Task 0: Branch and Orca version
 
-- [ ] **Step 1:** Run `/Applications/Orca.app/Contents/Resources/bin/orca --version`. Expected: `1.4.291` or newer. If older, stop and ask the owner to update Orca (Orca menu → Check for Updates, or quit Orca and run `brew upgrade --cask orca`); do not update it yourself.
-- [ ] **Step 2:** Run `orca plugin --help` and `orca plugin open --help`. Expected: both exist. Note in the ledger how a development folder's plugin key is shown (`orca plugin list`), for Task 4's `taskdeck.open` command.
-- [ ] **Step 3:** Create branch `phase-2-orca` from `phase-1-chats` in `~/Documents/taskdeck-phase-1`.
+- [ ] **Step 1:** Work on branch `phase-2-orca` in `~/Documents/taskdeck-phase-1`.
+- [ ] **Step 2:** Run `/Applications/Orca.app/Contents/Resources/bin/orca --version`. Tasks 1-3, 5 and 6 do not need a new Orca. Tasks 4 and 7 need `1.4.291` or newer: when reaching Task 4 with an older Orca, stop and ask the owner to update it (Orca menu → Check for Updates); never update it yourself.
+- [ ] **Step 3:** Once Orca is new enough, run `orca plugin --help` and `orca plugin open --help`, and note in the ledger how a development folder's plugin key is shown (`orca plugin list`), for Task 4's `taskdeck.open`.
 
-### Task 1: The engine opens any chat in Orca when asked
+### Task 1: Chats open where you are
 
 **Files:**
-- Modify: `internal/store/chats.go` (Chat gains `OrcaHome string \`json:"orca_home,omitempty"\``)
-- Modify: `internal/app/app.go` (App gains `PreferredSurface string`)
-- Modify: `internal/app/surface.go`, `internal/app/surface_orca.go`, `internal/app/writeback.go`
-- Modify: `internal/orca/orca.go` (add `InFolder`)
-- Test: `internal/app/orcapanel_test.go`, `internal/orca/orca_test.go`
+- Modify: `internal/config/config.go` (`SurfaceHere = "here"`, the default; `"auto"` loads as `"here"`), `internal/app/app.go` (App gains `Here string`), `internal/app/surface.go`, `internal/app/chatflows.go`, `internal/app/code.go`, `internal/app/resume.go`, `internal/tui/model.go`, `internal/tui/view.go`, `README.md`
+- Create: `internal/app/move.go`
+- Test: `internal/app/here_test.go`, `internal/config/config_test.go`, `internal/tui/chats_test.go`
 
 **Interfaces:**
-- Produces: `func orca.InFolder(folder string, command []string) []string` returning `["sh", "-c", "cd \"$0\" && exec \"$@\"", folder, command...]`; `func (app *App) orcaHomeFor(ctx context.Context, directory string) (string, bool)` (the Orca workspace whose path equals `directory`, else the deepest one containing it, compared with `comparablePath`); `App.PreferredSurface` (`""` or `store.SurfaceOrca`).
-- Rules: with `PreferredSurface == orca` and Orca reachable, `surfaceFor` returns the Orca surface for every chat. Opening there sets `chat.Surface = orca` and `chat.OrcaHome`. A chat with `OrcaHome != Directory` is started through `orca.InFolder(chat.Directory, command)`. Terminal lookup uses `OrcaHome` (else `Directory`); the agent-kind fallback applies only when `OrcaHome` is empty or equals `Directory`. `orcaDirectories` (write-back) skips chats whose `OrcaHome` differs from `Directory`.
+- Produces:
+  - `App.Here` (`store.SurfaceTmux` by default, `store.SurfaceOrca` in `taskdeck rpc --surface orca`).
+  - `func (app *App) chosenSurface(ctx context.Context) Surface`: setting `tmux` → tmux; `orca` → Orca when reachable, else tmux; `here` → Orca when `app.Here` is orca and Orca is reachable, else tmux. It replaces `defaultSurface`. `surfaceProblem` also reports "Orca not reachable; using tmux" when `Here` is orca and Orca is down.
+  - `func (app *App) MoveChatHere(ctx context.Context, taskID, chatID string) (ResumeResult, error)`: `chatID == ""` means the main chat. When the chat already runs where `chosenSurface` points, it opens it. Refuses `"<name>" is working; move it when it stops` when its state is working. Otherwise closes it where it runs (`Surface.Close`), then opens it on the chosen surface.
+  - Messages (exact): `"<name>" is running in Orca; press m to move it here` and `"<name>" is running in taskdeck's terminal window; press m to move it here`.
+- Rules: `OpenChat` opens on `chosenSurface`. When that differs from the chat's own surface (`surfaceFor(chat)`) and the chat is open there (`IsOpen`), it refuses with the message above; otherwise it opens on the chosen surface and saves `chat.Surface` as that surface. `NewChat` and a chat-created `Add` start where the caller chat runs (`surfaceFor(caller)`) when the setting is `here`, else on `chosenSurface`; a person's own `taskdeck add` and `s` use `chosenSurface`. Terminal home key `m` (chat row: that chat; task row: its main chat) calls `MoveChatHere`.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```go
-func TestInFolderStartsTheCommandInTheFolder(t *testing.T) // orca package
-// InFolder("/w/a b", []string{"claude", "--resume", "s1"}) == []string{"sh", "-c", `cd "$0" && exec "$@"`, "/w/a b", "claude", "--resume", "s1"}
-
-func TestPanelOpensATerminalChatInOrca(t *testing.T)
-// tmux chat, not running, Directory == an Orca workspace path; PreferredSurface = orca; Orca up.
-// OpenChat → a command "orca terminal create --worktree path:<dir> ...", chat saved with Surface "orca", OrcaHome == Directory.
-
-func TestChatInAFolderOrcaDoesNotListOpensInTheEnclosingWorkspace(t *testing.T)
-// Directory /repo/.claude/worktrees/a; Orca workspaces /repo and /repo-other.
-// terminal create uses --worktree path:/repo and its --command starts with `sh -c 'cd "$0" && exec "$@"' /repo/.claude/worktrees/a`; OrcaHome == "/repo".
-
-func TestNoOrcaWorkspaceForTheFolderIsAClearError(t *testing.T)
-// Directory /elsewhere/x, no workspace contains it → error "Orca has no workspace for /elsewhere/x; add the folder to Orca, or open the chat from the terminal home".
-
-func TestPanelNeverOpensARunningTerminalChatTwice(t *testing.T)
-// tmux chat whose tmux window runs claude → error `"api fix" is running in taskdeck's terminal window; press m to move it into Orca` and no orca terminal create.
-
-func TestWriteBackSkipsSharedWorkspaces(t *testing.T)
-// orca chat with OrcaHome "/repo" and Directory "/repo/.claude/worktrees/a" → no "orca worktree set" for /repo.
+func TestAutoLoadsAsHere(t *testing.T)                          // config: {"surface":"auto"} → Surface "here"; default is "here"
+func TestTerminalOpensAnOrcaChatInTheTerminal(t *testing.T)     // Here tmux, Orca up, chat Surface orca, no Orca terminal for it → tmux new-window; chat saved Surface "tmux"
+func TestTerminalNeverOpensAChatRunningInOrcaTwice(t *testing.T) // same, Orca lists its terminal → error `"main" is running in Orca; press m to move it here`; no new-window
+func TestOrcaNeverOpensAChatRunningInTheTerminalTwice(t *testing.T) // Here orca, chat Surface tmux with a live claude window → error `... in taskdeck's terminal window; press m to move it here`
+func TestSettingForcesOnePlace(t *testing.T)                    // Here orca, setting "tmux" → chosenSurface is tmux
+func TestMoveStopsItThereAndResumesItHere(t *testing.T)         // Here tmux, chat in Orca with terminal term_1 (OrcaTerminal hint) → "orca terminal close --terminal term_1" before tmux new-window with "--resume <session>"
+func TestMoveRefusesAWorkingChat(t *testing.T)                  // state working → `"main" is working; move it when it stops`; nothing closed
+func TestAnAgentsNewChatStartsWhereTheAgentRuns(t *testing.T)   // caller chat Surface orca, Orca up, Here tmux → new chat Surface "orca"
 ```
 
-- [ ] **Step 2:** Run `go test ./internal/app/ ./internal/orca/ -run 'InFolder|PanelOpens|EnclosingWorkspace|NoOrcaWorkspace|RunningTerminalChat|SharedWorkspaces'`. Expected: FAIL (undefined `InFolder`, `PreferredSurface`).
-- [ ] **Step 3:** Implement the interfaces and rules above. `orcaHomeFor` lists workspaces with `app.Orca.Worktrees` (bounded by `stateSourceTimeout`).
-- [ ] **Step 4:** Run `go test ./...` and `gofmt -l .`. Expected: all ok, nothing listed.
-- [ ] **Step 5:** Commit: "Open any chat in Orca when the Orca panel asks, through the enclosing workspace when Orca does not list its folder".
+TUI (`internal/tui/chats_test.go`): `TestMMovesTheChatHere` (key `3` then `m` on a chat row → `MoveChatHere` called for that chat: an Orca-surface chat ends with Surface "tmux") and the footer for a chat row lists `m move here`.
 
-### Task 2: Move a chat into Orca, new rpc methods, alerts through the face
+- [ ] **Step 2:** Run `go test ./internal/... -run 'AutoLoadsAsHere|TerminalOpens|TerminalNever|OrcaNever|SettingForces|MoveStops|MoveRefuses|AnAgentsNewChat|MMoves'`. Expected: FAIL (undefined `Here`, `MoveChatHere`, `SurfaceHere`).
+- [ ] **Step 3:** Implement; README "where chats open" paragraph: `"surface": "here"` (default), `"tmux"`, `"orca"`, and `m`.
+- [ ] **Step 4:** Run `go test ./...` and `gofmt -l .`. Expected: all ok, nothing listed.
+- [ ] **Step 5:** Commit: "Open chats where you are, with a setting to force one place, and m to move a chat here".
+
+### Task 2: Orca details for the panel: enclosing workspaces, rpc additions, alerts, Ask
 
 **Files:**
-- Modify: `internal/app/surface.go` (or new `internal/app/move.go`), `internal/rpc/rpc.go`, `internal/rpc/engine.go`, `internal/rpc/view.go`, `main.go`
-- Test: `internal/app/orcapanel_test.go`, `internal/rpc/rpc_test.go`, `main_test.go`
+- Modify: `internal/store/chats.go` (Chat gains `OrcaHome string \`json:"orca_home,omitempty"\``), `internal/orca/orca.go` (add `InFolder`), `internal/app/surface_orca.go`, `internal/app/writeback.go`, `internal/app/assistant.go`, `internal/rpc/rpc.go`, `internal/rpc/engine.go`, `internal/rpc/view.go`, `main.go`, `commands_chat.go`
+- Test: `internal/app/orcapanel_test.go`, `internal/orca/orca_test.go`, `internal/rpc/rpc_test.go`, `main_test.go`
 
 **Interfaces:**
-- Consumes: Task 1's `PreferredSurface`, Orca surface rules.
+- Consumes: Task 1's `Here`, `chosenSurface`, `MoveChatHere`.
 - Produces:
-  - `func (app *App) MoveChatToOrca(ctx context.Context, taskID, chatID string) (ResumeResult, error)`: `chatID == ""` means the main chat. Refuses with "Orca isn't running" when Orca is unreachable, and with `"<name>" is working; move it when it stops` when its state is working. Otherwise it closes the chat's tmux window, then opens it in Orca as in Task 1.
-  - rpc: `type Server struct`, `func NewServer(engine Engine, output io.Writer) *Server`, `func (server *Server) Push(method string, params any)`, `func (server *Server) Serve(ctx context.Context, input io.Reader, refreshEvery time.Duration) error`. The package-level `Serve` stays as a wrapper.
-  - Engine gains `OpenTask(ctx, taskID) (string, error)` (app.Resume), `MoveChat(ctx, taskID, chatID) (string, error)`, `ToggleTaskNeed(ctx, taskID) (string, error)` (app.ToggleNeedsMe; message "<title> needs you" or "<title> no longer needs you"). The engine's `Handoff` with an empty chat hands off the task's main chat.
-  - `func (app *App) OpenAssistantInOrca(ctx context.Context, fresh bool) error`: runs `app.assistantCommand(fresh)` in a new Orca terminal (titled "✦ Ask") of the Orca workspace that contains `app.Home` (`orcaHomeFor`, through `orca.InFolder(app.Home, …)`), and focuses it. With no such workspace: error "Add the folder ~/.taskdeck to Orca to use Ask here". With `PreferredSurface == orca`, the rpc engine's `assistant.open` and `assistant.clear` call it instead of the tmux pane.
+  - `func orca.InFolder(folder string, command []string) []string` returning `["sh", "-c", "cd \"$0\" && exec \"$@\"", folder, command...]`.
+  - `func (app *App) orcaHomeFor(ctx context.Context, directory string) (string, bool)`: the Orca workspace whose path equals `directory`, else the deepest one containing it (`comparablePath`), listed with `app.Orca.Worktrees` bounded by `stateSourceTimeout`.
+  - Orca surface rules: opening saves `chat.OrcaHome`; a chat with `OrcaHome != Directory` starts through `orca.InFolder(chat.Directory, command)` in the `OrcaHome` workspace; terminal lookup uses `OrcaHome` (else `Directory`); the agent-kind fallback applies only when `OrcaHome` is empty or equals `Directory`. No workspace contains the folder → error `Orca has no workspace for <dir>; add the folder to Orca, or open the chat from the terminal home`.
+  - `orcaDirectories` (write-back) skips chats whose `OrcaHome` differs from `Directory`.
+  - `func (app *App) OpenAssistantInOrca(ctx context.Context, fresh bool) error`: runs `app.assistantCommand(fresh)` in a new Orca terminal titled `✦ Ask` of the workspace containing `app.Home` (through `orca.InFolder`), focused. No such workspace → error "Add the folder ~/.taskdeck to Orca to use Ask here".
+  - rpc: `type Server struct`, `func NewServer(engine Engine, output io.Writer) *Server`, `func (server *Server) Push(method string, params any)`, `func (server *Server) Serve(ctx context.Context, input io.Reader, refreshEvery time.Duration) error`; the package-level `Serve` stays as a wrapper.
+  - Engine gains `OpenTask(ctx, taskID) (string, error)` (app.Resume), `MoveChat(ctx, taskID, chatID) (string, error)` (app.MoveChatHere), `ToggleTaskNeed(ctx, taskID) (string, error)` (app.ToggleNeedsMe; message "<title> needs you" or "<title> no longer needs you"). `Handoff` with an empty chat hands off the main chat. With `Here == orca`, `assistant.open` and `assistant.clear` call `OpenAssistantInOrca`.
   - rpc methods added: `task.open` {task}, `chat.move` {task, chat?}, `task.toggleNeed` {task}. Pushed `notify` {title, body}.
   - `ChatView` gains `Surface string \`json:"surface"\``.
-  - CLI: `taskdeck rpc [--surface orca]`. With `--surface orca`, main sets `application.PreferredSurface = store.SurfaceOrca` and `application.Notify` to push `notify` with `title = Notification.Subtitle`, `body = Notification.Body`.
+  - CLI: `taskdeck rpc [--surface orca]` (`func parseRpc(arguments []string) (string, error)` in `commands_chat.go`). With `--surface orca`, main sets `application.Here = store.SurfaceOrca` and `application.Notify` to push `notify` with `title = Notification.Subtitle`, `body = Notification.Body`.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```go
-func TestMoveRefusesAWorkingChat(t *testing.T)            // error `"api fix" is working; move it when it stops`; no kill-window
-func TestMoveClosesTheTerminalWindowThenOpensInOrca(t *testing.T) // "kill-window" before "orca terminal create"; chat Surface "orca"
-func TestMoveNeedsOrca(t *testing.T)                       // Orca down → "Orca isn't running"
-func TestServerPushesNotify(t *testing.T)                  // rpc: server.Push("notify", ...) → {"method":"notify","params":{"title":"Track 860: your move","body":"Release the hold"}}
-func TestNewMethodsReachTheEngine(t *testing.T)            // task.open, chat.move, task.toggleNeed call the fake engine with the given ids
-func TestCardChatsSayWhereTheyRun(t *testing.T)            // ChatView.Surface == "orca" / "tmux"
-func TestParseRpcSurface(t *testing.T)                     // main: parseRpc([]string{"--surface", "orca"}) == "orca"; parseRpc([]string{"--surface", "x"}) errors "--surface takes orca"
-func TestHandoffWithoutAChatHandsOffTheMain(t *testing.T)  // rpc engine: Handoff(ctx, task, "", brief) retires c1 (main) and starts "main (2)"
-func TestAskOpensInOrcaFromThePanel(t *testing.T)          // ~/.taskdeck inside an Orca workspace → "orca terminal create" with --title "✦ Ask" and the assistant command in that folder
-func TestAskWithoutAnOrcaWorkspaceSaysWhatToAdd(t *testing.T) // error "Add the folder ~/.taskdeck to Orca to use Ask here"
+func TestInFolderStartsTheCommandInTheFolder(t *testing.T)   // orca: InFolder("/w/a b", {"claude","--resume","s1"}) == {"sh","-c",`cd "$0" && exec "$@"`,"/w/a b","claude","--resume","s1"}
+func TestChatInAFolderOrcaDoesNotListOpensInTheEnclosingWorkspace(t *testing.T) // Directory /repo/.claude/worktrees/a; workspaces /repo, /repo-other → --worktree path:/repo, command starts `sh -c 'cd "$0" && exec "$@"' /repo/.claude/worktrees/a`; OrcaHome "/repo"
+func TestNoOrcaWorkspaceForTheFolderIsAClearError(t *testing.T)
+func TestWriteBackSkipsSharedWorkspaces(t *testing.T)        // OrcaHome "/repo", Directory "/repo/.claude/worktrees/a" → no "orca worktree set" for /repo
+func TestServerPushesNotify(t *testing.T)                    // {"method":"notify","params":{"title":"Track 860: your move","body":"Release the hold"}}
+func TestNewMethodsReachTheEngine(t *testing.T)              // task.open, chat.move, task.toggleNeed reach the fake engine with the ids
+func TestCardChatsSayWhereTheyRun(t *testing.T)              // ChatView.Surface "orca" / "tmux"
+func TestParseRpcSurface(t *testing.T)                       // {"--surface","orca"} → "orca"; {"--surface","x"} → error "--surface takes orca"
+func TestHandoffWithoutAChatHandsOffTheMain(t *testing.T)    // rpc engine: c1 retired, "main (2)" started
+func TestAskOpensInOrcaFromThePanel(t *testing.T)            // ~/.taskdeck inside an Orca workspace → terminal create --title "✦ Ask" running the assistant in that folder
+func TestAskWithoutAnOrcaWorkspaceSaysWhatToAdd(t *testing.T)
 ```
 
-- [ ] **Step 2:** Run `go test ./... -run 'Move|ServerPushes|NewMethods|CardChatsSay|ParseRpcSurface|HandoffWithoutAChat|AskOpensInOrca|AskWithoutAnOrcaWorkspace'`. Expected: FAIL (undefined names).
-- [ ] **Step 3:** Implement. `parseRpc(arguments []string) (string, error)` lives in `commands_chat.go`.
+- [ ] **Step 2:** Run them. Expected: FAIL (undefined names).
+- [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run `go test ./...` and `gofmt -l .`. Expected: all ok.
-- [ ] **Step 5:** Commit: "Move chats into Orca, add task open, chat move and task needs over rpc, and push alerts to the face".
+- [ ] **Step 5:** Commit: "Open chats in Orca through the enclosing workspace, add task open, chat move and task needs over rpc, push alerts, and open Ask in Orca".
 
 ### Task 3: Plugin manifest, protocol types and the engine client
 
@@ -187,7 +185,7 @@ export class RpcClient {
 - Create: `orca-plugin/src/worker.ts`, `orca-plugin/src/worker.test.ts`
 
 **Interfaces:**
-- Consumes: `RpcClient`, `protocol.ts`.
+- Consumes: `RpcClient`, `protocol.ts`. Needs Orca 1.4.291 or newer (Task 0).
 - Produces: default export `activate(orca: OrcaWorkerApi)`, export `deactivate()`, and pure helpers `expandHome(path: string, home: string): string` and `engineEnvironment(base: Record<string, string | undefined>, home: string): Record<string, string>` (PATH = `<home>/.local/bin:/opt/homebrew/bin:/usr/local/bin:` + base PATH, no duplicate entries).
 - Behaviour: start `RpcClient` with `[expandHome(setting taskdeckPath), "rpc", "--surface", "orca"]`; `orca.panels.handle('taskdeck.call')` forwards to the engine when `method` is one of `board.get task.get task.open chat.open chat.new chat.retire chat.restore chat.toggleNeed chat.move task.new task.update task.park task.done task.edit task.toggleNeed handoff assistant.open assistant.clear hint.refresh`, else throws `invalid_params`; `orca.panels.handle('taskdeck.status')` answers the last status and board; on `board.changed` post it to panels and `statusBar.update({ id: 'needs-you', text, tone })` with text `"N need you"` (N formatted with commas) and tone `warning` when N > 0, else text `taskdeck` and tone `neutral`; on `notify` call `notifications.show({ title, body })` when `orca.host.has('notifications.show')`; on any of the four events call `hint.refresh` at most once per 500 ms; status changes are posted as `engine.status`; command `taskdeck.open` runs `<ORCA_CLI_COMMAND or orca> plugin open <key> --panel home` with the key noted in Task 0.
 
