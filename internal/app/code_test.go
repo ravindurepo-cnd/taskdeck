@@ -53,6 +53,7 @@ func codeTaskFixture(t *testing.T) (*App, *fakeTmuxServer, string) {
 
 func TestAddCodeTaskCreatesWorktreeAndStartsInvestigation(t *testing.T) {
 	application, _, repoRoot := codeTaskFixture(t)
+	_ = application.SetOrcaChecklistDone()
 	result, err := application.Add(context.Background(), AddRequest{
 		Title: "Retry logic", Kind: store.KindCode, Repo: "/typed/path",
 		Ticket: "PSUP-1: retries fire twice", StartInvestigation: true,
@@ -93,6 +94,9 @@ func TestAddCodeTaskCreatesWorktreeAndStartsInvestigation(t *testing.T) {
 	if config.LoadState(application.Home).LastRepo != repoRoot ||
 		application.RememberedRepo() != repoRoot {
 		t.Error("repo not remembered")
+	}
+	if !config.LoadState(application.Home).OrcaChecklistDone {
+		t.Error("remembering the repo wiped the rest of the saved state")
 	}
 	if !strings.Contains(result.Message, "run: tmux -L taskdeck attach-session -t =taskdeck") {
 		t.Errorf("message = %q", result.Message)

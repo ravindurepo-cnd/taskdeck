@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,7 +48,7 @@ func (app *App) UnlinkedWorktrees(ctx context.Context) ([]OrcaWorktree, error) {
 	}
 	var unlinked []OrcaWorktree
 	for _, worktree := range worktrees {
-		if skipped[comparablePath(worktree.Path)] {
+		if worktree.IsMain || skipped[comparablePath(worktree.Path)] {
 			continue
 		}
 		unlinked = append(unlinked, OrcaWorktree{Path: worktree.Path, Name: valueOr(worktree.DisplayName, worktree.Branch),
@@ -97,16 +99,12 @@ func (app *App) DeleteOrcaWorktree(ctx context.Context, path string) error {
 
 // IgnoreWorktree hides an Orca worktree from taskdeck for good.
 func (app *App) IgnoreWorktree(path string) error {
-	state := config.LoadState(app.Home)
-	state.OrcaIgnored = append(state.OrcaIgnored, path)
-	return config.SaveState(app.Home, state)
+	return config.UpdateState(app.Home, func(state *config.State) { state.OrcaIgnored = append(state.OrcaIgnored, path) })
 }
 
 // SetOrcaChecklistDone records that the person sorted Orca's worktrees once.
 func (app *App) SetOrcaChecklistDone() error {
-	state := config.LoadState(app.Home)
-	state.OrcaChecklistDone = true
-	return config.SaveState(app.Home, state)
+	return config.UpdateState(app.Home, func(state *config.State) { state.OrcaChecklistDone = true })
 }
 
 // OrcaChecklistNeeded reports whether the home in Orca should first show the checklist of
@@ -160,17 +158,65 @@ func countOf(count int, noun string) string {
 }
 
 // RemoveTaskWorktree removes a finished task's Orca worktree. Without anyway, a worktree with
-// unsaved work is kept and what is unsaved is returned, so the person can be asked.
+// unsaved work is kept and what is unsaved is returned, so the person can be asked. A folder
+// that is not the task's alone is never removed; every error says the worktree is kept and why.
 func (app *App) RemoveTaskWorktree(ctx context.Context, task store.Task, anyway bool) (string, error) {
 	if task.Worktree == nil || !task.InOrca {
 		return "", nil
+	}
+	if reason := app.removalRefusal(ctx, task); reason != "" {
+		return "", errors.New("its worktree is kept: " + reason)
 	}
 	if !anyway {
 		if unsaved := app.UnsavedWork(ctx, *task.Worktree); unsaved != "" {
 			return unsaved, nil
 		}
 	}
-	return "", app.Orca.RemoveWorktree(ctx, *task.Worktree, anyway)
+	if err := app.Orca.RemoveWorktree(ctx, *task.Worktree, anyway); err != nil {
+		return "", fmt.Errorf("its worktree is kept: %w", err)
+	}
+	return "", nil
+}
+
+// removalRefusal says why the task's worktree must not be removed: it is the taskdeck folder, a
+// project's own checkout, or a folder another live task or chat works in; or Orca could not be
+// asked. "" when it may go.
+func (app *App) removalRefusal(ctx context.Context, task store.Task) string {
+	folder := comparablePath(*task.Worktree)
+	if folder == comparablePath(app.Home) {
+		return "it is the taskdeck folder"
+	}
+	repos, repoErr := app.Orca.Repos(ctx)
+	worktrees, worktreeErr := app.Orca.Worktrees(ctx)
+	if repoErr != nil || worktreeErr != nil {
+		return "Orca could not be asked about it"
+	}
+	for _, repo := range repos {
+		if comparablePath(repo.Path) == folder {
+			return "it is the project's own checkout"
+		}
+	}
+	for _, worktree := range worktrees {
+		if worktree.IsMain && comparablePath(worktree.Path) == folder {
+			return "it is the project's own checkout"
+		}
+	}
+	tasks, _, _ := app.Store.List()
+	for _, other := range tasks {
+		if other.ID == task.ID {
+			continue
+		}
+		if other.Worktree != nil && comparablePath(*other.Worktree) == folder {
+			return "“" + other.Title + "” works in it too"
+		}
+		chats, _ := app.loadChats(other.ID)
+		for _, chat := range store.LiveChats(chats) {
+			if comparablePath(chat.Directory) == folder {
+				return "a chat of “" + other.Title + "” works in it"
+			}
+		}
+	}
+	return ""
 }
 
 // Delete throws a task away: it goes to history marked deleted, and its Orca worktree is

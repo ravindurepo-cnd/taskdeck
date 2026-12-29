@@ -142,18 +142,47 @@ func (app *App) discoverChats(task store.Task, chats []store.Chat) ([]store.Chat
 	index := app.refreshedChatIndex()
 	placed := 0
 	for _, directory := range app.discoveryDirectories(task, chats) {
-		found := index.ChatsRecording(directory)
-		sort.SliceStable(found, func(first, second int) bool { return found[first].ModTime.Before(found[second].ModTime) })
-		for _, info := range found {
-			if known[info.SessionID] {
-				continue
+		var found []discoveredSession
+		for _, info := range index.ChatsRecording(directory) {
+			if !known[info.SessionID] {
+				found = append(found, app.datedSession(info))
 			}
-			known[info.SessionID] = true
-			chats = app.placeDiscoveredSession(task, chats, info)
-			placed++
+		}
+		sort.SliceStable(found, func(first, second int) bool {
+			if !found[first].firstActivity.Equal(found[second].firstActivity) {
+				return found[first].firstActivity.Before(found[second].firstActivity)
+			}
+			return found[first].info.ModTime.Before(found[second].info.ModTime)
+		})
+		for _, session := range found {
+			known[session.info.SessionID] = true
+			var wasPlaced bool
+			if chats, wasPlaced = app.placeDiscoveredSession(task, chats, session); wasPlaced {
+				placed++
+			}
 		}
 	}
 	return chats, placed
+}
+
+// discoveredSession is a transcript no chat knows yet, with when it was first and last written.
+type discoveredSession struct {
+	info          claude.ChatInfo
+	firstActivity time.Time
+	lastActivity  time.Time
+}
+
+func (app *App) datedSession(info claude.ChatInfo) discoveredSession {
+	session := discoveredSession{info: info, firstActivity: info.ModTime, lastActivity: info.ModTime}
+	if summary, err := app.summaries.read(info.Path); err == nil {
+		if !summary.FirstActivity.IsZero() {
+			session.firstActivity = summary.FirstActivity
+		}
+		if !summary.LastActivity.IsZero() {
+			session.lastActivity = summary.LastActivity
+		}
+	}
+	return session
 }
 
 // discoveryDirectories are the folders searched for new sessions: the task's worktree and the
@@ -185,23 +214,26 @@ func (app *App) discoveryDirectories(task store.Task, chats []store.Chat) []stri
 	return directories
 }
 
-func (app *App) placeDiscoveredSession(task store.Task, chats []store.Chat, info claude.ChatInfo) []store.Chat {
-	if pending := pendingChatIn(chats, info.ResumeDir); pending >= 0 {
+// placeDiscoveredSession gives a found transcript to its chat, and reports false when it is
+// left for a later refresh because it is unclear whose it is.
+func (app *App) placeDiscoveredSession(task store.Task, chats []store.Chat, session discoveredSession) ([]store.Chat, bool) {
+	info, firstActivity := session.info, session.firstActivity
+	pending, hold := app.pendingChatFor(chats, session)
+	if hold {
+		return chats, false
+	}
+	if pending >= 0 {
 		chat := &chats[pending]
 		chat.SessionID, chat.SessionPending = info.SessionID, false
 		app.logEvent(task.ID, "chat_linked", map[string]any{"chat": chat.ID, "session_id": info.SessionID})
-		return chats
-	}
-	firstActivity := info.ModTime
-	if summary, err := app.summaries.read(info.Path); err == nil && !summary.FirstActivity.IsZero() {
-		firstActivity = summary.FirstActivity
+		return chats, true
 	}
 	if continued := app.chatEndedBefore(task, chats, info.ResumeDir, firstActivity); continued >= 0 {
 		chat := &chats[continued]
 		chat.PreviousSessions = append(chat.PreviousSessions, chat.SessionID)
 		chat.SessionID = info.SessionID
 		app.logEvent(task.ID, "chat_continued", map[string]any{"chat": chat.ID, "session_id": info.SessionID})
-		return chats
+		return chats, true
 	}
 	sub := store.Chat{ID: store.NextChatID(chats), Name: info.Title, Agent: store.AgentClaude, SessionID: info.SessionID,
 		Directory: info.ResumeDir, Created: app.Now(), Surface: store.SurfaceTmux, State: store.ChatIdle,
@@ -215,22 +247,48 @@ func (app *App) placeDiscoveredSession(task store.Task, chats []store.Chat, info
 		sub.Main, sub.Name = true, valueOr(info.Title, "main")
 	}
 	app.logEvent(task.ID, "chat_found", map[string]any{"chat": sub.ID, "session_id": info.SessionID})
-	return append(chats, sub)
+	return append(chats, sub), true
 }
 
-// pendingChatIn is the index of the earliest live chat in directory that Orca started and whose
-// Claude session is not linked yet; -1 when there is none.
-func pendingChatIn(chats []store.Chat, directory string) int {
-	found := -1
+// pendingLinkAllowance is how much earlier than its chat a transcript may seem to start (clocks
+// and file times differ a little).
+const pendingLinkAllowance = 2 * time.Minute
+
+// orcaFoundLinkWindow is how recently a transcript must have been written to be taken by a chat
+// found running in Orca.
+const orcaFoundLinkWindow = 10 * time.Minute
+
+// pendingChatFor picks the live chat in the transcript's folder still waiting for its Claude
+// session. A chat taskdeck started takes a transcript that began after it did (the one started
+// last before it). A chat found running in Orca takes only a transcript written in the last
+// orcaFoundLinkWindow, and only when it is the one such chat in the folder; with several, hold
+// says to wait, since it is unclear whose the transcript is. -1 when no pending chat takes it.
+func (app *App) pendingChatFor(chats []store.Chat, session discoveredSession) (int, bool) {
+	started, found, foundCount := -1, -1, 0
 	for index, chat := range chats {
-		if chat.Retired || !chat.SessionPending || comparablePath(chat.Directory) != comparablePath(directory) {
+		if chat.Retired || !chat.SessionPending || comparablePath(chat.Directory) != comparablePath(session.info.ResumeDir) {
 			continue
 		}
-		if found < 0 || chat.Created.Before(chats[found].Created) {
-			found = index
+		if chat.FoundInOrca {
+			found, foundCount = index, foundCount+1
+			continue
+		}
+		if session.firstActivity.Before(chat.Created.Add(-pendingLinkAllowance)) {
+			continue
+		}
+		if started < 0 || chat.Created.After(chats[started].Created) {
+			started = index
 		}
 	}
-	return found
+	switch {
+	case started >= 0:
+		return started, false
+	case foundCount == 0 || app.Now().Sub(session.lastActivity) > orcaFoundLinkWindow:
+		return -1, false
+	case foundCount == 1:
+		return found, false
+	}
+	return -1, true
 }
 
 // chatEndedBefore is the index of the live chat in directory whose session has ended (no

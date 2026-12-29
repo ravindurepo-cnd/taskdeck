@@ -144,7 +144,7 @@ func TestTerminalsListsHandlesAndTitles(t *testing.T) {
 }
 
 func TestCreateTerminalQuotesTheCommand(t *testing.T) {
-	client, fake := clientAnswering(`{"ok":true,"result":{"terminal":{"handle":"term_9","title":"api fix · taskdeck"}}}`, nil)
+	client, fake := clientAnswering(`{"ok":true,"result":{"terminal":{"handle":"term_9","title":"api fix · taskdeck","tabId":"tab-9","leafId":"leaf-9"}}}`, nil)
 	terminal, err := client.CreateTerminal(context.Background(), "/work/repo-feature", "api fix · taskdeck",
 		[]string{"env", "TASKDECK_CHAT=1/c1", "claude", "--", "it's"}, true)
 	if err != nil || terminal.Handle != "term_9" {
@@ -309,5 +309,29 @@ func TestAddFolderArguments(t *testing.T) {
 	}
 	if got := strings.Join(lastArguments(t, fake), " "); got != "repo add --path /home/.taskdeck --kind folder --json" {
 		t.Errorf("add folder = %q", got)
+	}
+}
+
+func TestCreateTerminalFindsItsPaneWhenTheReplyHasNone(t *testing.T) {
+	client, _ := clientByVerb(map[string]string{
+		"terminal create": `{"ok":true,"result":{"terminal":{"handle":"term_9"}}}`,
+		"terminal list":   `{"ok":true,"result":{"terminals":[{"handle":"term_9","tabId":"tab-9","leafId":"leaf-9","worktreePath":"/work/repo"}]}}`,
+	})
+	terminal, err := client.CreateTerminal(context.Background(), "/work/repo", "Task", []string{"claude"}, false)
+	if err != nil || terminal.PaneKey != "tab-9:leaf-9" {
+		t.Errorf("terminal = %+v, err = %v", terminal, err)
+	}
+}
+
+func TestWorktreesMarkTheMainCheckout(t *testing.T) {
+	client, _ := clientAnswering(fixture(t, "worktree-ps.json"), nil)
+	worktrees, err := client.Worktrees(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, worktree := range worktrees {
+		if worktree.IsMain != (worktree.Path == "/work/repo") {
+			t.Errorf("worktree %s: IsMain = %v", worktree.Path, worktree.IsMain)
+		}
 	}
 }

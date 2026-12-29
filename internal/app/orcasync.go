@@ -71,6 +71,12 @@ func (app *App) syncOrcaChats(ctx context.Context, task store.Task, listed map[s
 			folders[comparablePath(chat.Directory)] = true
 		}
 	}
+	panes := app.panesOfOlderChats(ctx, chats)
+	for index := range chats {
+		if pane, found := panes[chats[index].ID]; found {
+			chats[index].OrcaPane = pane
+		}
+	}
 	shown := map[string]bool{}
 	for _, chat := range store.LiveChats(chats) {
 		if chat.Surface == store.SurfaceOrca && (chat.OrcaSession != "" || chat.OrcaPane != "") {
@@ -83,6 +89,9 @@ func (app *App) syncOrcaChats(ctx context.Context, task store.Task, listed map[s
 		held := map[string]bool{}
 		for index := range current {
 			chat := &current[index]
+			if pane, found := panes[chat.ID]; found && chat.OrcaPane == "" {
+				chat.OrcaPane, changed = pane, true
+			}
 			for _, key := range []string{"session:" + chat.OrcaSession, "pane:" + chat.OrcaPane, "pane:" + chat.WalkPane} {
 				held[key] = true
 			}
@@ -109,7 +118,7 @@ func (app *App) syncOrcaChats(ctx context.Context, task store.Task, listed map[s
 			}
 			added := store.Chat{ID: store.NextChatID(current), Name: valueOr(agent.Title, "Orca chat"), Agent: store.AgentClaude,
 				Directory: agent.WorktreePath, Created: now, Surface: store.SurfaceOrca, State: store.ChatIdle, LastActivity: now,
-				OrcaSession: agent.SessionID, OrcaKind: agent.Kind, SessionPending: true}
+				OrcaSession: agent.SessionID, OrcaKind: agent.Kind, SessionPending: true, FoundInOrca: true}
 			if agent.Kind == "terminal" {
 				added.OrcaPane = agent.PaneKey
 			}
@@ -128,6 +137,28 @@ func (app *App) syncOrcaChats(ctx context.Context, task store.Task, listed map[s
 		}
 		return current, nil
 	})
+}
+
+// panesOfOlderChats finds the panes of live chats saved before taskdeck kept panes (they have
+// only a terminal handle), by looking their handle up in Orca's tab list.
+func (app *App) panesOfOlderChats(ctx context.Context, chats []store.Chat) map[string]string {
+	panes := map[string]string{}
+	listed := map[string][]orca.Terminal{}
+	for _, chat := range store.LiveChats(chats) {
+		if chat.Surface != store.SurfaceOrca || chat.OrcaTerminal == "" || chat.OrcaPane != "" {
+			continue
+		}
+		home := valueOr(chat.OrcaHome, chat.Directory)
+		if _, read := listed[home]; !read {
+			listed[home], _ = app.Orca.Terminals(ctx, home)
+		}
+		for _, terminal := range listed[home] {
+			if terminal.Handle == chat.OrcaTerminal && terminal.PaneKey != "" {
+				panes[chat.ID] = terminal.PaneKey
+			}
+		}
+	}
+	return panes
 }
 
 // orcaShowsChat reports whether Orca still shows the chat: in its agent list by session or pane,

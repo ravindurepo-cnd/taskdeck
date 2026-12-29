@@ -19,6 +19,7 @@ import (
 type orcaLists struct {
 	up        bool
 	repos     []string
+	mains     []string
 	worktrees []string
 	agents    string
 	terminals string
@@ -37,7 +38,8 @@ func (lists *orcaLists) respond(command runner.Command) (string, error) {
 	case "worktree ps":
 		var rows []string
 		for _, path := range lists.worktrees {
-			rows = append(rows, `{"worktreeId":"r::`+path+`","path":"`+path+`"}`)
+			isMain := strconv.FormatBool(contains(lists.mains, path))
+			rows = append(rows, `{"worktreeId":"r::`+path+`","path":"`+path+`","isMainWorktree":`+isMain+`}`)
 		}
 		return `{"ok":true,"result":{"worktrees":[` + strings.Join(rows, ",") + `]}}`, nil
 	case "agent list":

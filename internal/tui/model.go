@@ -859,7 +859,7 @@ func (model Model) doneCommand(current *form) tea.Cmd {
 		finished := operationFinishedMessage{text: app.DescribeDone(*task)}
 		unsaved, err := application.RemoveTaskWorktree(context.Background(), *task, false)
 		if err != nil {
-			finished.text += "; its worktree stays: " + err.Error()
+			finished.text += "; " + err.Error()
 		} else if unsaved != "" {
 			finished.followUp = removeWorktreeForm(*task, unsaved)
 		}
@@ -909,8 +909,11 @@ func (model Model) deleteCommand(current *form) tea.Cmd {
 	application, targetID := model.application, current.targetID
 	return runOperation(func() (operationFinishedMessage, error) {
 		task, err := application.Delete(context.Background(), targetID)
-		if err != nil {
+		switch {
+		case task == nil:
 			return operationFinishedMessage{}, err
+		case err != nil:
+			return operationFinishedMessage{text: "deleted " + task.Title + "; " + err.Error()}, nil
 		}
 		return operationFinishedMessage{text: "deleted " + task.Title}, nil
 	})

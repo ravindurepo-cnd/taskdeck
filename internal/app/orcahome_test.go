@@ -42,7 +42,8 @@ func TestOrcaHomeCreatesItsTabOnce(t *testing.T) {
 	}
 	created, _ := ranOrca(application, "terminal create")
 	if valueAfter(created.Arguments, "--worktree") != "path:"+application.Home || valueAfter(created.Arguments, "--title") != "taskdeck home" ||
-		!strings.HasSuffix(valueAfter(created.Arguments, "--command"), "'home'") {
+		!strings.HasSuffix(valueAfter(created.Arguments, "--command"), "'home'") ||
+		!strings.HasPrefix(valueAfter(created.Arguments, "--command"), "'env' 'TASKDECK_HERE=orca' ") {
 		t.Errorf("create = %s", created.String())
 	}
 	if pane := config.LoadState(application.Home).OrcaHomePane; pane != "tab-n:leaf-n" {

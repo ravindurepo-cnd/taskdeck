@@ -128,9 +128,11 @@ func (app *App) assistantCommand(fresh bool) []string {
 	if !fresh && !app.isAssistantIdle() {
 		return app.claudeCommand(append(arguments, "--resume", state.AssistantSession)...)
 	}
-	state.AssistantSession, state.AssistantStarted = NewSessionID(), app.Now()
-	_ = config.SaveState(app.Home, state)
-	return app.claudeCommand(append(arguments, "--session-id", state.AssistantSession)...)
+	session, started := NewSessionID(), app.Now()
+	_ = config.UpdateState(app.Home, func(state *config.State) {
+		state.AssistantSession, state.AssistantStarted = session, started
+	})
+	return app.claudeCommand(append(arguments, "--session-id", session)...)
 }
 
 // OpenAssistantInOrca shows Ask in Orca: an Orca chat in the taskdeck folder, in the view the
@@ -145,7 +147,11 @@ func (app *App) OpenAssistantInOrca(ctx context.Context, fresh bool) error {
 	if !fresh {
 		surface := orcaSurface{app: app}
 		ask := store.Chat{Directory: app.Home, OrcaHome: app.Home, OrcaSession: state.AskOrcaSession, OrcaPane: state.AskOrcaPane}
-		if place, found := surface.find(ctx, ask); found {
+		place, found, err := surface.find(ctx, ask)
+		if err != nil {
+			return err
+		}
+		if found {
 			if place.chatView {
 				return app.Orca.ActivateWorktree(ctx, app.Home)
 			}
@@ -157,6 +163,7 @@ func (app *App) OpenAssistantInOrca(ctx context.Context, fresh bool) error {
 	if err != nil {
 		return err
 	}
-	state.AskOrcaSession, state.AskOrcaPane = launched.SessionID, launched.PaneKey
-	return config.SaveState(app.Home, state)
+	return config.UpdateState(app.Home, func(state *config.State) {
+		state.AskOrcaSession, state.AskOrcaPane = launched.SessionID, launched.PaneKey
+	})
 }

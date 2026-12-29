@@ -11,6 +11,10 @@ import (
 	"taskdeck/internal/store"
 )
 
+// HereVariable is set in the Orca tabs taskdeck opens for itself, so taskdeck there knows it
+// runs in Orca.
+const HereVariable = "TASKDECK_HERE"
+
 // homeTabTitle names the home's tab in Orca.
 const homeTabTitle = "taskdeck home"
 
@@ -59,12 +63,11 @@ func (app *App) OrcaHome(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	terminal, err := app.Orca.CreateTerminal(ctx, app.Home, homeTabTitle, []string{program, "home"}, false)
+	terminal, err := app.Orca.CreateTerminal(ctx, app.Home, homeTabTitle, []string{"env", HereVariable + "=" + store.SurfaceOrca, program, "home"}, false)
 	if err != nil {
 		return "", err
 	}
-	state.OrcaHomePane = terminal.PaneKey
-	return terminal.Handle, config.SaveState(app.Home, state)
+	return terminal.Handle, config.UpdateState(app.Home, func(state *config.State) { state.OrcaHomePane = terminal.PaneKey })
 }
 
 // WalkOpened is a walkthrough tab: the message for the person and the terminal to focus.
@@ -127,7 +130,7 @@ func (app *App) FinishWalkInOrca(ctx context.Context, taskID, chatID, ownPane st
 	if err != nil {
 		return err
 	}
-	if place, found := (orcaSurface{app: app}).find(ctx, caller.Chat); found && !place.chatView {
+	if place, found, _ := (orcaSurface{app: app}).find(ctx, caller.Chat); found && !place.chatView {
 		_ = app.Orca.SwitchTo(ctx, place.terminal.Handle)
 	}
 	home := valueOr(caller.Chat.OrcaHome, valueOr(caller.Chat.Directory, caller.Task.WorkDir()))

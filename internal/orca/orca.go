@@ -42,6 +42,8 @@ type Worktree struct {
 	Unread           bool
 	ParentWorktreeID string
 	Agents           []Agent
+	// IsMain marks a project's own checkout, as opposed to a worktree made from it.
+	IsMain bool
 }
 
 // Repo is a repository registered in Orca.
@@ -148,6 +150,7 @@ type worktreeJSON struct {
 	WorkspaceStatus  string  `json:"workspaceStatus"`
 	Unread           bool    `json:"unread"`
 	ParentWorktreeID *string `json:"parentWorktreeId"`
+	IsMainWorktree   bool    `json:"isMainWorktree"`
 	Agents           []struct {
 		AgentType string `json:"agentType"`
 		State     string `json:"state"`
@@ -159,7 +162,7 @@ type worktreeJSON struct {
 func (raw worktreeJSON) worktree() Worktree {
 	worktree := Worktree{ID: raw.WorktreeID, RepoID: raw.RepoID, Path: raw.Path,
 		Branch: strings.TrimPrefix(raw.Branch, "refs/heads/"), DisplayName: raw.DisplayName, Comment: raw.Comment,
-		WorkspaceStatus: raw.WorkspaceStatus, Unread: raw.Unread}
+		WorkspaceStatus: raw.WorkspaceStatus, Unread: raw.Unread, IsMain: raw.IsMainWorktree}
 	if worktree.ID == "" {
 		worktree.ID = raw.ID
 	}
@@ -506,7 +509,17 @@ func (client Client) CreateTerminal(ctx context.Context, worktreePath, title str
 	} else {
 		_ = json.Unmarshal(result, &raw)
 	}
-	return raw.terminal(), nil
+	terminal := raw.terminal()
+	if terminal.PaneKey == "" && terminal.Handle != "" {
+		if listed, err := client.Terminals(ctx, worktreePath); err == nil {
+			for _, candidate := range listed {
+				if candidate.Handle == terminal.Handle {
+					terminal.PaneKey, terminal.TabID = candidate.PaneKey, candidate.TabID
+				}
+			}
+		}
+	}
+	return terminal, nil
 }
 
 // SwitchTo brings a terminal to the front in Orca.

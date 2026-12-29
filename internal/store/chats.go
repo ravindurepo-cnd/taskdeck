@@ -59,6 +59,8 @@ type Chat struct {
 	// SessionPending marks a chat Orca started, whose Claude session is linked once its
 	// transcript appears in the chat's folder.
 	SessionPending bool `json:"session_pending,omitempty"`
+	// FoundInOrca marks a chat taskdeck found running in Orca rather than started itself.
+	FoundInOrca bool `json:"found_in_orca,omitempty"`
 	// OrcaMissingSince is when Orca stopped showing the chat; it is retired once that lasts.
 	OrcaMissingSince *time.Time `json:"orca_missing_since,omitempty"`
 	// WalkPane is the pane key of the chat's walkthrough tab in Orca.

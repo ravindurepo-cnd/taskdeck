@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"taskdeck/internal/timeutil"
@@ -342,4 +343,21 @@ func SaveState(home string, state State) error {
 		return err
 	}
 	return os.Rename(path+".tmp", path)
+}
+
+// UpdateState reads state.json, lets change edit it and saves it, holding a lock file so
+// several taskdeck processes saving at once never undo each other's changes.
+func UpdateState(home string, change func(*State)) error {
+	file, err := os.OpenFile(filepath.Join(home, "state.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	state := LoadState(home)
+	change(&state)
+	return SaveState(home, state)
 }

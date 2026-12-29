@@ -107,7 +107,7 @@ func (app *App) addCodeTask(ctx context.Context, request AddRequest) (AddResult,
 	if err != nil {
 		return AddResult{}, err
 	}
-	_ = config.SaveState(app.Home, config.State{LastRepo: repoRoot})
+	_ = config.UpdateState(app.Home, func(state *config.State) { state.LastRepo = repoRoot })
 	task := app.newTask(request)
 	task.Worktree = &worktree
 	task.Repo = &repoRoot

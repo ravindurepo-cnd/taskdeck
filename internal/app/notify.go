@@ -145,31 +145,34 @@ func (app *App) sendNotifications(ctx context.Context, notifications []Notificat
 	if len(notifications) == 0 {
 		return
 	}
-	state := config.LoadState(app.Home)
-	if state.Notified == nil {
-		state.Notified = map[string]time.Time{}
-	}
+	notified := config.LoadState(app.Home).Notified
 	now := app.Now()
-	sent := false
+	sent := map[string]bool{}
 	for _, notification := range notifications {
-		if _, done := state.Notified[notification.Key]; done {
+		if _, done := notified[notification.Key]; done || sent[notification.Key] {
 			continue
 		}
 		if err := app.Notify(ctx, notification); err != nil {
 			continue
 		}
-		state.Notified[notification.Key] = now
-		sent = true
+		sent[notification.Key] = true
 	}
-	if !sent {
+	if len(sent) == 0 {
 		return
 	}
-	for key, at := range state.Notified {
-		if now.Sub(at) > notifiedRetention {
-			delete(state.Notified, key)
+	_ = config.UpdateState(app.Home, func(state *config.State) {
+		if state.Notified == nil {
+			state.Notified = map[string]time.Time{}
 		}
-	}
-	_ = config.SaveState(app.Home, state)
+		for key := range sent {
+			state.Notified[key] = now
+		}
+		for key, at := range state.Notified {
+			if now.Sub(at) > notifiedRetention {
+				delete(state.Notified, key)
+			}
+		}
+	})
 }
 
 // NotifyWithOsascript shows a macOS notification through osascript.

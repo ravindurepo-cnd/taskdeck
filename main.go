@@ -73,9 +73,7 @@ func run(arguments []string) int {
 		return fail(err)
 	}
 	defer application.WaitForSnapshots()
-	if os.Getenv("ORCA_PANE_KEY") != "" {
-		application.Here = store.SurfaceOrca
-	}
+	application.Here = hereFromEnvironment(os.Getenv)
 	if len(arguments) == 0 {
 		return runWorkspace(application)
 	}
@@ -84,6 +82,7 @@ func run(arguments []string) int {
 	case "home":
 		return runHomeScreen(application)
 	case "bar":
+		application.Here = ""
 		return runBar(application, rest)
 	case "add":
 		return runAdd(application, rest)
@@ -655,4 +654,15 @@ func toSet(names []string) map[string]bool {
 		set[name] = true
 	}
 	return set
+}
+
+// hereFromEnvironment says taskdeck runs in Orca: in a tab of Orca's (ORCA_PANE_KEY) or one
+// taskdeck opened there (TASKDECK_HERE=orca), but never inside tmux, which copies Orca's
+// variables into its windows.
+func hereFromEnvironment(getenv func(string) string) string {
+	inOrca := getenv(app.HereVariable) == store.SurfaceOrca || getenv("ORCA_PANE_KEY") != ""
+	if inOrca && getenv("TMUX") == "" {
+		return store.SurfaceOrca
+	}
+	return ""
 }

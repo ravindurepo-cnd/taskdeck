@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -28,42 +29,54 @@ type orcaPlace struct {
 
 // find looks for the chat's tab by Orca's lasting ids: its pane key, else its Orca session (which
 // also finds a chat-view tab). Chats saved before panes were kept fall back to their handle, which
-// is only good until Orca restarts.
-func (surface orcaSurface) find(ctx context.Context, chat store.Chat) (orcaPlace, bool) {
+// is only good until Orca restarts. An error means Orca could not say, so the chat may be open.
+func (surface orcaSurface) find(ctx context.Context, chat store.Chat) (orcaPlace, bool, error) {
 	home := valueOr(chat.OrcaHome, chat.Directory)
 	terminals, listErr := surface.app.Orca.Terminals(ctx, home)
 	if listErr == nil {
 		for _, terminal := range terminals {
 			if (chat.OrcaPane != "" && terminal.PaneKey == chat.OrcaPane) ||
 				(chat.OrcaPane == "" && chat.OrcaTerminal != "" && terminal.Handle == chat.OrcaTerminal) {
-				return orcaPlace{terminal: terminal, worktree: home}, true
+				return orcaPlace{terminal: terminal, worktree: home}, true, nil
 			}
 		}
 	}
 	if chat.OrcaSession == "" {
-		return orcaPlace{}, false
+		if listErr != nil && (chat.OrcaPane != "" || chat.OrcaTerminal != "") {
+			return orcaPlace{}, false, errUnreadableTabs(listErr)
+		}
+		return orcaPlace{}, false, nil
 	}
 	places, err := surface.app.Orca.AgentPlaces(ctx, chat.OrcaSession)
 	if err != nil {
-		return orcaPlace{}, false
+		return orcaPlace{}, false, errUnreadableTabs(err)
 	}
 	for _, place := range places {
 		if place.Kind == "chat" {
-			return orcaPlace{chatView: true, worktree: valueOr(place.WorktreePath, home)}, true
+			return orcaPlace{chatView: true, worktree: valueOr(place.WorktreePath, home)}, true, nil
+		}
+		if listErr != nil {
+			return orcaPlace{}, false, errUnreadableTabs(listErr)
 		}
 		for _, terminal := range terminals {
 			if terminal.PaneKey == place.PaneKey {
-				return orcaPlace{terminal: terminal, worktree: home}, true
+				return orcaPlace{terminal: terminal, worktree: home}, true, nil
 			}
 		}
+		return orcaPlace{}, false, errors.New("Orca shows this chat open, but its tab was not found; try again in a moment")
 	}
-	return orcaPlace{}, false
+	return orcaPlace{}, false, nil
 }
 
-// Holds reports whether the chat has a tab in Orca.
+// errUnreadableTabs says Orca's tabs could not be read, so nothing was opened.
+func errUnreadableTabs(err error) error {
+	return fmt.Errorf("could not read Orca's tabs (%v); try again in a moment", err)
+}
+
+// Holds reports whether the chat has a tab in Orca; when Orca cannot say, it counts as held.
 func (surface orcaSurface) Holds(ctx context.Context, _ store.Task, chat store.Chat) bool {
-	_, found := surface.find(ctx, chat)
-	return found
+	_, found, err := surface.find(ctx, chat)
+	return found || err != nil
 }
 
 // IsOpen reports whether the chat has a tab in Orca.
@@ -77,7 +90,11 @@ func (surface orcaSurface) IsOpen(ctx context.Context, task store.Task, chat sto
 // view the person's setting picks, its Claude session linked once its transcript appears. A
 // folder inside a workspace other chats share gets a terminal that first changes into it.
 func (surface orcaSurface) Open(ctx context.Context, task store.Task, chat store.Chat, startCommand []string, focus bool) (OpenedChat, error) {
-	if place, found := surface.find(ctx, chat); found {
+	place, found, err := surface.find(ctx, chat)
+	if err != nil {
+		return OpenedChat{}, err
+	}
+	if found {
 		if place.chatView {
 			_ = surface.app.Orca.ActivateWorktree(ctx, place.worktree)
 			return OpenedChat{Existing: true, Description: "in Orca's chat view: click its tab in " + filepath.Base(place.worktree),
@@ -169,9 +186,9 @@ func (app *App) orcaHomeFor(ctx context.Context, directory string) (string, bool
 // Close closes the chat's terminal tab, stopping its agent. A chat-view chat is left to Orca,
 // which has no command to close one.
 func (surface orcaSurface) Close(ctx context.Context, _ store.Task, chat store.Chat) error {
-	place, found := surface.find(ctx, chat)
-	if !found || place.chatView {
-		return nil
+	place, found, err := surface.find(ctx, chat)
+	if err != nil || !found || place.chatView {
+		return err
 	}
 	return surface.app.Orca.CloseTab(ctx, place.terminal.Handle)
 }
