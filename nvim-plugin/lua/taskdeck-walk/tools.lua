@@ -9,7 +9,7 @@ local function answer(text, is_error)
   return vim.json.encode({ text = text, isError = is_error })
 end
 
---- A path from the helper, relative to the walkthrough's folder unless it is absolute.
+--- A path from the helper, relative to the repository's top folder unless it is absolute.
 local function full_path(walk, path)
   if type(path) ~= "string" or path == "" then
     error("a path is needed")
@@ -17,7 +17,7 @@ local function full_path(walk, path)
   if path:sub(1, 1) == "/" then
     return path
   end
-  return walk.folder .. "/" .. path
+  return (walk.root or walk.folder) .. "/" .. path
 end
 
 --- Opens path at line in the walkthrough's main code window, remembering where the person was

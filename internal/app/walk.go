@@ -67,7 +67,9 @@ func (app *App) WalkInfo(ctx context.Context, caller Caller) (WalkInfo, error) {
 }
 
 // WalkCommand is Neovim opened on the caller's chat folder with the walkthrough plugin from
-// pluginDirectory, starting in mode (the picker when mode is "").
+// pluginDirectory, starting in mode (the picker when mode is ""). The plugin is loaded by a -c
+// command, after the person's config: plugin managers such as lazy.nvim reset the runtime path
+// during startup, which would drop a folder added earlier.
 func (app *App) WalkCommand(caller Caller, mode, pluginDirectory string) (WalkLaunch, error) {
 	taskdeckProgram, err := os.Executable()
 	if err != nil {
@@ -79,11 +81,18 @@ func (app *App) WalkCommand(caller Caller, mode, pluginDirectory string) (WalkLa
 	}
 	return WalkLaunch{
 		Directory: valueOr(caller.Chat.Directory, caller.Task.WorkDir()),
-		Command: []string{"nvim", "--cmd", "lua vim.opt.rtp:prepend([==[" + pluginDirectory + "]==])", "--cmd", noDebugBridge,
-			"-c", start},
+		Command:   []string{"nvim", "--cmd", noDebugBridge, "-c", loadWalkPlugin(pluginDirectory), "-c", start},
 		Environment: []string{"TASKDECK_WALK_TASK=" + caller.Task.ID, "TASKDECK_WALK_CHAT=" + caller.Chat.ID,
 			"TASKDECK_WALK_TASKDECK=" + taskdeckProgram, "TASKDECK_WALK_CLAUDE=" + app.claudePath()},
 	}, nil
+}
+
+// loadWalkPlugin is the Lua that puts the plugin on the runtime and module paths and defines its
+// :TaskdeckWalk command.
+func loadWalkPlugin(pluginDirectory string) string {
+	quoted := "[==[" + pluginDirectory + "]==]"
+	return "lua vim.opt.rtp:prepend(" + quoted + "); package.path = " + quoted + " .. '/lua/?.lua;' .. " + quoted +
+		" .. '/lua/?/init.lua;' .. package.path; dofile(" + quoted + " .. '/plugin/taskdeck-walk.lua')"
 }
 
 // InstallWalkPlugin writes the walkthrough plugin's files (files holds them under nvim-plugin/,

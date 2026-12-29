@@ -18,7 +18,8 @@ function M.command(options)
     options.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
     "--include-partial-messages", options.resume and "--resume" or "--session-id", options.session_id,
     "--strict-mcp-config", "--mcp-config", mcp_config, "--allowedTools", M.allowed_tools,
-    "--permission-mode", "dontAsk", "--append-system-prompt", instructions.text, "--add-dir", options.folder,
+    "--permission-mode", "dontAsk", "--append-system-prompt", instructions.text .. "\nThe code is in " .. options.folder ..
+      ". Read and search there; give the walk tools paths relative to it, or full paths.", "--add-dir", options.folder,
   }
 end
 
