@@ -234,3 +234,19 @@ func TestMMovesTheChatHere(t *testing.T) {
 		t.Errorf("commands = %v", fake.CommandLines())
 	}
 }
+
+func TestSecondMWaitsForTheFirst(t *testing.T) {
+	application, _ := newTestApplication(t, false)
+	taskWithFourChats(t, application)
+	model := press(t, openModel(application), key("3"))
+	updated, first := model.Update(key("m"))
+	if first == nil {
+		t.Fatal("m did nothing")
+	}
+	if _, second := updated.(Model).Update(key("m")); second != nil {
+		t.Error("a second m started while the first was still running")
+	}
+	if _, enter := updated.(Model).Update(key("enter")); enter != nil {
+		t.Error("Enter started the chat while it was being moved")
+	}
+}

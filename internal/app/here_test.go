@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -143,5 +144,125 @@ func TestAnAgentsNewChatStartsWhereTheAgentRuns(t *testing.T) {
 	chat, _, err := application.NewChat(context.Background(), NewChatRequest{Caller: caller, Name: "api fix", Brief: "Goal: x"})
 	if err != nil || chat.Surface != store.SurfaceOrca {
 		t.Errorf("chat = %+v, err = %v", chat, err)
+	}
+}
+
+// answerOrcaAndRunning answers like answerOrcaAndTmux, with ps listing whatever running says.
+func answerOrcaAndRunning(application *App, terminalList string, running func() string) {
+	server := newFakeTmuxServer()
+	answerOrcaAndTmux(application, server, true, terminalList)
+	orcaAndTmux := fakeRunnerOf(application).Respond
+	fakeRunnerOf(application).Respond = func(command runner.Command) (string, error) {
+		if command.Name == "ps" {
+			return running(), nil
+		}
+		return orcaAndTmux(command)
+	}
+}
+
+func TestMoveWorksRightAfterTheChatFinishedATurn(t *testing.T) {
+	application := newTestApp(t)
+	task, mainFolder := codeTaskWithMainChat(t, application, false, func(chat *store.Chat) {
+		chat.Surface, chat.OrcaTerminal = store.SurfaceOrca, "term_1"
+	})
+	claudetest.Write(t, application.ClaudeProjectsRoot, mainFolder, firstSessionID,
+		claudetest.UserPrompt("go", testNow), claudetest.AgentText("done", testNow, "end_turn"))
+	answerOrcaAndTmux(application, newFakeTmuxServer(), true, orcaTerminalFor(mainFolder))
+	if _, err := application.MoveChatHere(context.Background(), task.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if window, opened := fakeRunnerOf(application).Find("tmux -L taskdeck new-session"); !opened || !strings.HasSuffix(window.String(), "--resume "+firstSessionID) {
+		t.Errorf("commands = %v", fakeRunnerOf(application).CommandLines())
+	}
+	if chat := chatNamed(t, application, task.ID, "c1"); chat.Surface != store.SurfaceTmux {
+		t.Errorf("chat = %+v", chat)
+	}
+}
+
+func TestMoveLeavesTheChatWhereItWasWhenItWontStop(t *testing.T) {
+	application := newTestApp(t)
+	stopWaitLimit = 50 * time.Millisecond
+	defer func() { stopWaitLimit = defaultStopWaitLimit }()
+	task, mainFolder := codeTaskWithMainChat(t, application, false, func(chat *store.Chat) {
+		chat.Surface, chat.OrcaTerminal = store.SurfaceOrca, "term_1"
+	})
+	answerOrcaAndRunning(application, orcaTerminalFor(mainFolder), func() string { return "/x/claude --resume " + firstSessionID + "\n" })
+	_, err := application.MoveChatHere(context.Background(), task.ID, "")
+	if err == nil || err.Error() != `"main" is still stopping; press m again` {
+		t.Errorf("err = %v", err)
+	}
+	if chat := chatNamed(t, application, task.ID, "c1"); chat.Surface != store.SurfaceOrca {
+		t.Errorf("chat = %+v", chat)
+	}
+	if _, opened := fakeRunnerOf(application).Find("tmux -L taskdeck new-session"); opened {
+		t.Error("started a second agent while the first was still running")
+	}
+}
+
+func TestMoveRefusesARetiredChat(t *testing.T) {
+	application := newTestApp(t)
+	task, mainFolder := codeTaskWithMainChat(t, application, false, func(chat *store.Chat) {
+		chat.Surface, chat.OrcaTerminal, chat.Retired = store.SurfaceOrca, "term_1", true
+	})
+	answerOrcaAndTmux(application, newFakeTmuxServer(), true, orcaTerminalFor(mainFolder))
+	if _, err := application.MoveChatHere(context.Background(), task.ID, "c1"); err == nil || err.Error() != `"main" is retired; restore it first` {
+		t.Errorf("err = %v", err)
+	}
+	if _, closed := fakeRunnerOf(application).Find("orca terminal close"); closed {
+		t.Error("closed a retired chat's terminal")
+	}
+}
+
+func TestMoveNeverClosesAnotherConversation(t *testing.T) {
+	application := newTestApp(t)
+	task, mainFolder := codeTaskWithMainChat(t, application, false, func(chat *store.Chat) { chat.Surface = store.SurfaceOrca })
+	ageTranscript(t, claudetest.Write(t, application.ClaudeProjectsRoot, mainFolder, firstSessionID,
+		claudetest.UserPrompt("go", testNow.Add(-time.Hour))))
+	answerOrcaAndRunning(application, orcaTerminalFor(mainFolder), func() string { return "/x/claude --resume someone-else\n" })
+	if _, err := application.MoveChatHere(context.Background(), task.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, closed := fakeRunnerOf(application).Find("orca terminal close"); closed {
+		t.Error("closed a terminal running another conversation")
+	}
+}
+
+func TestRetireClosesATerminalInASharedWorkspace(t *testing.T) {
+	application := newTestApp(t)
+	repo := t.TempDir()
+	task := taskWithChats(t, application, "Track 860",
+		store.Chat{ID: "c1", Name: "main", Main: true, Directory: repo, Surface: store.SurfaceTmux},
+		store.Chat{ID: "c2", Name: "api fix", Directory: repo + "/.claude/worktrees/a", OrcaHome: repo, OrcaTerminal: "term_1",
+			Surface: store.SurfaceOrca})
+	fakeRunnerOf(application).Respond = func(command runner.Command) (string, error) {
+		switch {
+		case command.Name == "orca" && command.Arguments[0] == "status":
+			return `{"ok":true,"result":{"runtime":{"reachable":true}}}`, nil
+		case command.Name == "orca" && strings.Join(command.Arguments[:2], " ") == "terminal list":
+			if valueAfter(command.Arguments, "--worktree") != "path:"+repo {
+				return "", errors.New("orca: selector_not_found")
+			}
+			return orcaTerminalFor(repo), nil
+		}
+		return `{"ok":true,"result":{}}`, nil
+	}
+	if err := application.RetireChat(context.Background(), task.ID, "c2", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, closed := fakeRunnerOf(application).Find("orca terminal close --terminal term_1"); !closed {
+		t.Errorf("commands = %v", fakeRunnerOf(application).CommandLines())
+	}
+}
+
+func TestNewChatFromASharedWorkspaceUsesItsWorkspaceAsParent(t *testing.T) {
+	application, task, caller, _ := flowFixture(t, store.SurfaceOrca, true)
+	shared := *task.Repo
+	caller.Chat.OrcaHome = shared
+	putChat(t, application, task.ID, caller.Chat)
+	if _, _, err := application.NewChat(context.Background(), NewChatRequest{Caller: caller, Name: "api fix", Brief: "Goal: x"}); err != nil {
+		t.Fatal(err)
+	}
+	if create, _ := fakeRunnerOf(application).Find("orca worktree create"); valueAfter(create.Arguments, "--parent-worktree") != "path:"+shared {
+		t.Errorf("create = %s", create.String())
 	}
 }

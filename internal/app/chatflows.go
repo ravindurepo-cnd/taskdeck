@@ -108,12 +108,10 @@ func (app *App) createChatWorktree(ctx context.Context, task store.Task, chats [
 		return err
 	}
 	if chat.Surface == store.SurfaceOrca {
-		parent := sourceDirectory
-		if main, ok := store.MainChat(chats); ok && main.Directory != "" {
-			parent = main.Directory
-		}
-		worktree, err := app.Orca.CreateWorktree(ctx, orca.CreateWorktreeRequest{RepoPath: repoRoot, Name: Slug(chat.Name),
-			BaseBranch: branch, ParentPath: parent, DisplayName: chat.Name})
+		request := orca.CreateWorktreeRequest{RepoPath: repoRoot, Name: Slug(chat.Name), BaseBranch: branch, DisplayName: chat.Name}
+		request.ParentPath = app.parentWorkspace(ctx, chats, sourceDirectory)
+		request.NoParent = request.ParentPath == ""
+		worktree, err := app.Orca.CreateWorktree(ctx, request)
 		if err != nil {
 			return err
 		}
@@ -130,6 +128,22 @@ func (app *App) createChatWorktree(ctx context.Context, task store.Task, chats [
 	}
 	chat.Directory, chat.Branch = path, chatBranch
 	return nil
+}
+
+// parentWorkspace is the Orca workspace a new chat's workspace sits under: the one holding the
+// task's main chat (its own folder, or the workspace containing it), else none.
+func (app *App) parentWorkspace(ctx context.Context, chats []store.Chat, sourceDirectory string) string {
+	folder := sourceDirectory
+	if main, ok := store.MainChat(chats); ok && main.Directory != "" {
+		if main.OrcaHome != "" {
+			return main.OrcaHome
+		}
+		folder = main.Directory
+	}
+	if home, found := app.orcaHomeFor(ctx, folder); found {
+		return home
+	}
+	return ""
 }
 
 // repoRootOf is the task's repo, or the main checkout of the git repository directory is in.

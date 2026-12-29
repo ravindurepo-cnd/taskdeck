@@ -129,7 +129,7 @@ func (surface orcaSurface) Close(ctx context.Context, _ store.Task, chat store.C
 	if chat.OrcaTerminal == "" {
 		return nil
 	}
-	terminals, err := surface.app.Orca.Terminals(ctx, chat.Directory)
+	terminals, err := surface.app.Orca.Terminals(ctx, valueOr(chat.OrcaHome, chat.Directory))
 	if err != nil {
 		return err
 	}

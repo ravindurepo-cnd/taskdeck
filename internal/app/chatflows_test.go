@@ -41,6 +41,8 @@ func flowFixture(t *testing.T, surface string, orcaUp bool) (*App, *store.Task, 
 				return `{"ok":true,"result":{"runtime":{"reachable":true}}}`, nil
 			case "worktree create":
 				return `{"ok":true,"result":{"worktree":{"id":"r::` + repo + `-api-fix","path":"` + repo + `-api-fix","branch":"api-fix"}}}`, nil
+			case "worktree ps":
+				return `{"ok":true,"result":{"worktrees":[{"worktreeId":"r::` + worktree + `","path":"` + worktree + `"}]}}`, nil
 			case "terminal list":
 				return `{"ok":true,"result":{"terminals":[]}}`, nil
 			case "terminal create":

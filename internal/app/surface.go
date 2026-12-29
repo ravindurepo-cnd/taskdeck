@@ -149,6 +149,12 @@ func (app *App) chatCommand(task store.Task, chat *store.Chat) ([]string, string
 // else (another terminal, a background session), since two agents writing one session would
 // corrupt it. Opening a chat unparks its task and clears a passed wake time.
 func (app *App) OpenChat(ctx context.Context, taskID, chatID string, focus bool) (ResumeResult, error) {
+	return app.openChat(ctx, taskID, chatID, focus, false)
+}
+
+// openChat is OpenChat; afterMove skips the checks for a chat running elsewhere, since a move has
+// just stopped it there and seen its agent exit.
+func (app *App) openChat(ctx context.Context, taskID, chatID string, focus, afterMove bool) (ResumeResult, error) {
 	task, chat, err := app.chatByID(taskID, chatID)
 	if err != nil {
 		return ResumeResult{}, err
@@ -157,10 +163,10 @@ func (app *App) OpenChat(ctx context.Context, taskID, chatID string, focus bool)
 		return ResumeResult{}, fmt.Errorf("%q is retired; restore it first", chat.Name)
 	}
 	surface, own := app.chosenSurface(ctx), app.surfaceFor(ctx, chat)
-	if own.Name() != surface.Name() && own.IsOpen(ctx, task, chat) {
+	if !afterMove && own.Name() != surface.Name() && own.IsOpen(ctx, task, chat) {
 		return ResumeResult{}, runningElsewhere(chat, own)
 	}
-	if !surface.IsOpen(ctx, task, chat) && app.chatRunsElsewhere(ctx, task, chat, surface.Holds(ctx, task, chat)) {
+	if !afterMove && !surface.IsOpen(ctx, task, chat) && app.chatRunsElsewhere(ctx, task, chat, surface.Holds(ctx, task, chat)) {
 		return ResumeResult{}, fmt.Errorf("%s's chat %q is open outside this workspace (another terminal or "+
 			"Orca); finish or close it there first, then open it here", task.Title, chat.Name)
 	}

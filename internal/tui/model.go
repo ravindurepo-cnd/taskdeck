@@ -31,6 +31,7 @@ type Model struct {
 	zones          *zone.Manager
 	board          app.Board
 	rows           []homeRow
+	chatBusy       bool
 	showRetired    bool
 	cursor         int
 	selectedID     string
@@ -176,6 +177,7 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (model Model) finishOperation(message operationFinishedMessage) (tea.Model, tea.Cmd) {
+	model.chatBusy = false
 	if message.err != nil {
 		model.setError(message.err)
 		return model, model.loadBoard()
@@ -301,6 +303,11 @@ func (model Model) runTaskAction(action string) (tea.Model, tea.Cmd) {
 
 // openChat opens one chat of a task on its surface.
 func (model Model) openChat(task store.Task, chat store.Chat) (tea.Model, tea.Cmd) {
+	if model.chatBusy {
+		model.message = "still on the last one…"
+		return model, nil
+	}
+	model.chatBusy = true
 	model.message = "opening " + chat.Name + "…"
 	application := model.application
 	return model, runOperation(func() (operationFinishedMessage, error) {
@@ -313,8 +320,14 @@ func (model Model) openChat(task store.Task, chat store.Chat) (tea.Model, tea.Cm
 }
 
 // moveChat brings a chat (chatID "" is the task's main chat) to the terminal: it stops it where
-// it runs and resumes it here.
+// it runs and resumes it here. Opening and moving wait for the one before to finish, so two
+// presses never start two agents on one chat.
 func (model Model) moveChat(task store.Task, chatID, name string) (tea.Model, tea.Cmd) {
+	if model.chatBusy {
+		model.message = "still on the last one…"
+		return model, nil
+	}
+	model.chatBusy = true
 	model.message = "moving " + name + " here…"
 	application := model.application
 	return model, runOperation(func() (operationFinishedMessage, error) {
@@ -429,6 +442,11 @@ func (model Model) open(task store.Task) (tea.Model, tea.Cmd) {
 		model.form = updateForm(task)
 		return model, nil
 	}
+	if model.chatBusy {
+		model.message = "still on the last one…"
+		return model, nil
+	}
+	model.chatBusy = true
 	model.message = "opening " + task.Title + "…"
 	application := model.application
 	return model, runOperation(func() (operationFinishedMessage, error) {
