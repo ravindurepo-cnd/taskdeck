@@ -160,6 +160,10 @@ and points at the lines. Ask it anything in the chat box, such as "where is this
 it searches, jumps there, and `\b` brings you back. The helper only reads; it never changes
 files.
 
+Each part of the code has its own card in the chat: its explanation and the questions you
+asked there. Moving on shows the next part's card; going back shows the saved one, without
+asking again. The helper still remembers the whole walk, so you can refer to earlier parts.
+
 | Key | Does |
 | --- | --- |
 | `Tab` / `Shift-Tab` | next / previous part |
