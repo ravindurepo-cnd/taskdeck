@@ -1,6 +1,6 @@
 -- Runs every test/*_spec.lua with `nvim --clean -l nvim-plugin/test/run.lua [filter]`. Each spec
 -- returns a table of test names to functions; a test fails when it raises an error.
-local script_folder = vim.fs.dirname(vim.fs.normalize(debug.getinfo(1, "S").source:sub(2)))
+local script_folder = vim.fs.dirname(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p"))
 local plugin_folder = vim.fs.dirname(script_folder)
 vim.opt.rtp:prepend(plugin_folder)
 package.path = plugin_folder .. "/lua/?.lua;" .. plugin_folder .. "/lua/?/init.lua;" .. package.path
