@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker.ts'
 import { engineEnvironment } from './worker.ts'
 
@@ -31,12 +31,20 @@ function loggedMethods(log: string): string[] {
   return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : []
 }
 
+let mounted: { deactivate(): Promise<void> } | null = null
+
+afterEach(async () => {
+  await mounted?.deactivate()
+  mounted = null
+})
+
 async function mountWithFake(environment: Record<string, string> = {}) {
   const { program, log } = fakeProgram()
   process.env.FAKE_TASKDECK_LOG = log
   delete process.env.FAKE_TASKDECK_NOTIFY
   Object.assign(process.env, environment)
   const worker = await mountWorker(main, { host: mockHost({ settings: { taskdeckPath: program } }) })
+  mounted = worker
   return { worker, log }
 }
 
@@ -50,13 +58,11 @@ test('relays a panel call to the engine', async () => {
   const board = (await worker.request('taskdeck.call', { method: 'board.get' })) as { needsYou: number }
   assert.equal(board.needsYou, 1)
   assert.deepEqual(worker.refusals, [])
-  await worker.deactivate()
 })
 
 test('refuses a method the engine does not offer', async () => {
   const { worker } = await mountWithFake()
   await assert.rejects(worker.request('taskdeck.call', { method: 'rm -rf' }), (error: Error & { code?: string }) => error.code === 'invalid_params')
-  await worker.deactivate()
 })
 
 test('posts a changed board and updates the status bar', async () => {
@@ -65,19 +71,18 @@ test('posts a changed board and updates the status bar', async () => {
   await waitFor(() => worker.host.callsOf('statusBar.update').length > 0, 'statusBar.update')
   assert.deepEqual(worker.host.callsOf('statusBar.update').at(-1), { id: 'needs-you', text: '1 need you', tone: 'warning' })
   assert.deepEqual(worker.refusals, [])
-  await worker.deactivate()
 })
 
-test("asks for a refresh when an agent's status changes", async () => {
+test("asks for a refresh when an agent's status changes, at most twice for a burst", async () => {
   const { worker, log } = await mountWithFake()
   await worker.request('taskdeck.call', { method: 'board.get' })
   const payload = { workspaceId: null, paneKey: 'tab-1:pane-1', state: 'blocked' as const, receivedAt: Date.now() }
   await worker.emit('agent.status.changed', payload)
   await worker.emit('agent.status.changed', payload)
-  await waitFor(() => loggedMethods(log).includes('hint.refresh'), 'hint.refresh')
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  assert.equal(loggedMethods(log).filter((method) => method === 'hint.refresh').length, 1)
-  await worker.deactivate()
+  await worker.emit('workspace.changed', { context: null })
+  await waitFor(() => loggedMethods(log).filter((method) => method === 'hint.refresh').length >= 2, 'two refreshes')
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  assert.equal(loggedMethods(log).filter((method) => method === 'hint.refresh').length, 2)
 })
 
 test("shows the engine's alerts through Orca", async () => {
@@ -85,7 +90,6 @@ test("shows the engine's alerts through Orca", async () => {
   await waitFor(() => worker.host.callsOf('notifications.show').length > 0, 'notifications.show')
   assert.deepEqual(worker.host.callsOf('notifications.show'), [{ title: 'Track 860: your move', body: 'Release the hold' }])
   assert.deepEqual(worker.refusals, [])
-  await worker.deactivate()
 })
 
 test('answers the last board to a reopened panel', async () => {
@@ -94,11 +98,11 @@ test('answers the last board to a reopened panel', async () => {
   const answer = (await worker.request('taskdeck.status', {})) as { status: { state: string }; board: { needsYou: number } | null }
   assert.equal(answer.status.state, 'running')
   assert.equal(answer.board?.needsYou, 1)
-  await worker.deactivate()
 })
 
 test('reports a missing taskdeck program', async () => {
   const worker = await mountWorker(main, { host: mockHost({ settings: { taskdeckPath: '/nowhere/taskdeck' } }) })
+  mounted = worker
   let status = { state: '', message: '' }
   const deadline = Date.now() + 5000
   while (status.state !== 'failed' && Date.now() < deadline) {
@@ -107,5 +111,4 @@ test('reports a missing taskdeck program', async () => {
   }
   assert.equal(status.state, 'failed')
   assert.equal(status.message, "taskdeck was not found at /nowhere/taskdeck; set the taskdeck program in Orca's plugin settings")
-  await worker.deactivate()
 })
