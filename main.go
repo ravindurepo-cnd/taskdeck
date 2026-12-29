@@ -64,6 +64,9 @@ func main() {
 }
 
 func run(arguments []string) int {
+	if len(arguments) > 0 && arguments[0] == "walk-tools" {
+		return runWalkTools(arguments[1:])
+	}
 	application, err := app.Open()
 	if err != nil {
 		return fail(err)

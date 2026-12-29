@@ -11,6 +11,8 @@ import (
 	"syscall"
 
 	"taskdeck/internal/app"
+	"taskdeck/internal/runner"
+	"taskdeck/internal/walktools"
 )
 
 // walkArguments is what `taskdeck walk` was given.
@@ -91,4 +93,16 @@ func runWalk(application *app.App, arguments []string) int {
 	}
 	err = syscall.Exec(neovim, launch.Command, append(os.Environ(), launch.Environment...))
 	return fail(fmt.Errorf("could not start Neovim: %w", err))
+}
+
+// runWalkTools serves a walkthrough helper's pointing tools for the Neovim at --socket.
+func runWalkTools(arguments []string) int {
+	line, err := parseCommandLine(arguments, []string{"socket"}, nil)
+	if err != nil || line.values["socket"] == "" {
+		return failUsage("walk-tools needs --socket <path>")
+	}
+	if err := walktools.Serve(context.Background(), os.Stdin, os.Stdout, walktools.NeovimCaller(runner.Exec{}, line.values["socket"])); err != nil {
+		return fail(err)
+	}
+	return 0
 }
