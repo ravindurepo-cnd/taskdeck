@@ -38,8 +38,14 @@ if (process.env.FAKE_TASKDECK_NOTIFY) {
 const lines = createInterface({ input: process.stdin })
 lines.on('line', (line) => {
   const request = JSON.parse(line)
-  remember(request.method)
+  remember(request.method + (request.params && request.params.path ? ' ' + request.params.path : ''))
   switch (request.method) {
+    case 'home.open':
+      write({ id: request.id, result: { terminal: 'term_home' } })
+      break
+    case 'walk.here':
+      write({ id: request.id, result: { message: 'walking through Track 860', terminal: 'term_walk' } })
+      break
     case 'board.get':
       write({ id: request.id, result: board })
       break

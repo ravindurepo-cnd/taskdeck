@@ -1,24 +1,17 @@
 import type { OrcaWorkerApi } from 'orca/worker'
-import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { RpcClient } from './rpcclient.ts'
-import type { BoardView } from './protocol.ts'
+import type { BoardView, OpenedTab } from './protocol.ts'
 
-/** The engine methods a panel may call through the worker. */
-export const engineMethods = new Set([
-  'board.get', 'task.get', 'task.open', 'chat.open', 'chat.new', 'chat.retire', 'chat.restore', 'chat.toggleNeed',
-  'chat.move', 'walk.open', 'task.new', 'task.update', 'task.park', 'task.done', 'task.edit', 'task.toggleNeed', 'handoff',
-  'assistant.open', 'assistant.clear', 'hint.refresh'
-])
-
-/** How long a panel's call may run: slow actions (a handoff writing its brief, a new task's worktree) take a minute or more, and Orca stops waiting for a panel at 120 seconds. */
-export const panelCallTimeoutMilliseconds = 110000
-
-/** The key Orca gives this plugin when it is loaded from a development folder. */
-const developmentPluginKey = 'local.taskdeck'
 const defaultProgram = '~/.local/bin/taskdeck'
 const refreshWaitMilliseconds = 500
 const workspaceEvents = ['agent.status.changed', 'workspace.changed', 'workspace.created', 'workspace.removed'] as const
+
+/** Added to every alert: an Orca alert cannot be clicked through to taskdeck, so it names the shortcut. */
+export const alertHint = ' · ⌘⇧H for taskdeck'
+
+/** How long a shortcut waits for taskdeck to find or open a tab. */
+export const shortcutTimeoutMilliseconds = 30000
 
 let engine: RpcClient | null = null
 
@@ -51,15 +44,11 @@ export function needsYouLabel(count: number): { text: string; tone: 'warning' | 
   return { text: 'taskdeck', tone: 'neutral' }
 }
 
-/** An error the panel receives with a host error code. */
-function refusal(message: string): Error & { code: string } {
-  return Object.assign(new Error(message), { code: 'invalid_params' })
-}
-
 /**
- * Runs `taskdeck rpc --surface orca` for as long as the plugin runs: answers the panel's calls
- * through it, passes each new board to the panels and the status bar, shows its alerts as Orca
- * notifications, and asks it to refresh when Orca reports agent or workspace changes.
+ * Runs `taskdeck rpc --surface orca` for as long as the plugin runs: keeps the status bar's count,
+ * shows taskdeck's alerts, asks for a refresh when Orca reports agent or workspace changes, and
+ * answers the two shortcuts by asking taskdeck for a tab (the home, or the focused worktree's
+ * walkthrough) and focusing it, so its keys work at once.
  */
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const home = process.env.HOME || homedir()
@@ -67,7 +56,6 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const program = expandHome(typeof setting === 'string' && setting.trim() !== '' ? setting.trim() : defaultProgram, home)
   const client = new RpcClient({ command: program, args: ['rpc', '--surface', 'orca'], environment: engineEnvironment(process.env, home) })
   engine = client
-  let lastBoard: BoardView | null = null
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   let refreshAgain = false
 
@@ -86,39 +74,60 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }, refreshWaitMilliseconds)
   }
 
+  const tell = async (body: string): Promise<void> => {
+    orca.log(body)
+    await orca.host.call('notifications.show', { title: 'taskdeck', body }).catch(() => {})
+  }
+
+  const focus = async (opened: OpenedTab): Promise<void> => {
+    if (!opened.terminal) {
+      await tell(opened.message || 'taskdeck found no tab to show')
+      return
+    }
+    await orca.host.call('terminal.focus', { terminalId: opened.terminal })
+  }
+
   client.onStatus((status) => {
-    orca.panels.post('engine.status', status)
     if (status.state === 'failed') {
       orca.log(status.message)
     }
   })
   client.onNotification((method, params) => {
     if (method === 'board.changed') {
-      lastBoard = params as BoardView
-      orca.panels.post('board.changed', lastBoard)
-      orca.host.call('statusBar.update', { id: 'needs-you', ...needsYouLabel(lastBoard.needsYou) }).catch((error: Error) => orca.log(error.message))
+      const board = params as BoardView
+      orca.host.call('statusBar.update', { id: 'needs-you', ...needsYouLabel(board.needsYou) }).catch((error: Error) => orca.log(error.message))
     } else if (method === 'notify' && orca.host.has('notifications.show')) {
       const { title, body } = params as { title: string; body: string }
-      orca.host.call('notifications.show', { title, body }).catch((error: Error) => orca.log(error.message))
+      orca.host.call('notifications.show', { title, body: body + alertHint }).catch((error: Error) => orca.log(error.message))
     }
   })
-
-  orca.panels.handle('taskdeck.call', (input) => {
-    if (!input || !engineMethods.has(input.method)) {
-      throw refusal(`taskdeck has no ${input?.method ?? 'such'} action`)
-    }
-    return client.call(input.method, input.params ?? {}, panelCallTimeoutMilliseconds)
-  })
-  orca.panels.handle('taskdeck.status', () => ({ status: client.status, board: lastBoard }))
   for (const event of workspaceEvents) {
     orca.events.on(event, askForRefresh)
   }
-  orca.commands.register('taskdeck.open', () => {
-    const orcaProgram = process.env.ORCA_CLI_COMMAND || 'orca'
-    const opener = spawn(orcaProgram, ['plugin', 'open', developmentPluginKey, '--panel', 'home'], { stdio: 'ignore', detached: true })
-    opener.on('error', (error: Error) => orca.log(`could not open the panel: ${error.message}`))
-    opener.unref()
-    return { opened: true }
+  orca.commands.register('taskdeck.home', async () => {
+    try {
+      await focus((await client.call('home.open', {}, shortcutTimeoutMilliseconds)) as OpenedTab)
+    } catch (error) {
+      await tell((error as Error).message)
+    }
+  })
+  orca.commands.register('taskdeck.walk', async () => {
+    try {
+      const context = await orca.host.call('workspace.readContext', {})
+      if (!context?.workspaceId) {
+        await tell('Open a worktree first; then ⌘⇧W walks through its chat')
+        return
+      }
+      const listing = await orca.host.call('workspace.list', {})
+      const workspace = listing.workspaces.find((candidate) => candidate.id === context.workspaceId)
+      if (!workspace) {
+        await tell('Orca did not say where this worktree is; try again in a moment')
+        return
+      }
+      await focus((await client.call('walk.here', { path: workspace.path }, shortcutTimeoutMilliseconds)) as OpenedTab)
+    } catch (error) {
+      await tell((error as Error).message)
+    }
   })
   client.start()
 }
