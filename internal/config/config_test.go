@@ -87,3 +87,14 @@ func TestMouseAndNotificationsCanBeTurnedOff(t *testing.T) {
 		t.Errorf("loaded = %+v, %v", loaded, err)
 	}
 }
+
+func TestAutoLoadsAsHere(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"surface": "auto"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(home)
+	if err != nil || loaded.Surface != SurfaceHere || Defaults().Surface != SurfaceHere {
+		t.Errorf("loaded = %q, default = %q, err = %v", loaded.Surface, Defaults().Surface, err)
+	}
+}

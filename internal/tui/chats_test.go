@@ -217,3 +217,20 @@ func TestCardSuggestsAHandoffForALongChat(t *testing.T) {
 		t.Errorf("view:\n%s", view)
 	}
 }
+
+func TestMMovesTheChatHere(t *testing.T) {
+	application, fake := newTestApplication(t, false)
+	task := taskWithFourChats(t, application)
+	apiFix := chatOfTask(t, application, task.ID, "c2")
+	claudetest.Write(t, application.ClaudeProjectsRoot, apiFix.Directory, apiFixSessionID,
+		claudetest.UserPrompt("go", testNow.Add(-time.Hour)))
+	ageTranscriptFile(t, application.ClaudeProjectsRoot, apiFix.Directory, apiFixSessionID)
+	model := press(t, openModel(application), key("3"))
+	if !strings.Contains(plainView(model), "m move here") {
+		t.Errorf("footer:\n%s", plainView(model))
+	}
+	press(t, model, key("m"))
+	if window, opened := fake.Find("tmux -L taskdeck new-session"); !opened || !strings.HasSuffix(window.String(), "--resume "+apiFixSessionID) {
+		t.Errorf("commands = %v", fake.CommandLines())
+	}
+}

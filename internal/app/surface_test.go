@@ -92,6 +92,7 @@ func TestOpenSubChatGetsItsOwnWindow(t *testing.T) {
 
 func TestOpenOrcaChatCreatesTerminalAndSwitches(t *testing.T) {
 	application := newTestApp(t)
+	application.Here = store.SurfaceOrca
 	answerOrcaAndTmux(application, newFakeTmuxServer(), true, `{"ok":true,"result":{"terminals":[]}}`)
 	task, subFolder := twoChatsOnSurface(t, application, store.SurfaceOrca)
 	if _, err := application.OpenChat(context.Background(), task.ID, "c2", true); err != nil {
@@ -114,6 +115,7 @@ func TestOpenOrcaChatCreatesTerminalAndSwitches(t *testing.T) {
 
 func TestOpenOrcaChatFocusesExistingTerminal(t *testing.T) {
 	application := newTestApp(t)
+	application.Here = store.SurfaceOrca
 	answerOrcaAndTmux(application, newFakeTmuxServer(), true,
 		`{"ok":true,"result":{"terminals":[{"handle":"term_1","title":"✳ api fix","agentIdentity":"claude"}]}}`)
 	task, _ := twoChatsOnSurface(t, application, store.SurfaceOrca)

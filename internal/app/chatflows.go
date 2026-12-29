@@ -24,6 +24,9 @@ type NewChatRequest struct {
 	Agent        string
 	Brief        string
 	Focus        bool
+	// Here is set by the home screen and the panel: the chat starts where the person is, not
+	// where the caller chat runs.
+	Here bool
 }
 
 // NewChat adds a sub-chat to the caller's task and starts its agent with the brief. A new
@@ -42,9 +45,9 @@ func (app *App) NewChat(ctx context.Context, request NewChatRequest) (store.Chat
 	if _, err := app.agentFor(agentKind); err != nil {
 		return store.Chat{}, "", err
 	}
-	surface := app.surfaceFor(ctx, caller)
-	if caller.ID == "" {
-		surface = app.defaultSurface(ctx)
+	surface := app.startingSurface(ctx, caller)
+	if request.Here {
+		surface = app.chosenSurface(ctx)
 	}
 	chat, err := app.addChat(task.ID, store.Chat{Name: name, Agent: agentKind, ParentChat: caller.ID, Created: app.Now(),
 		Surface: surface.Name(), State: store.ChatIdle, LastActivity: app.Now()})

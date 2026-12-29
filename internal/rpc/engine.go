@@ -36,7 +36,7 @@ func (engine appEngine) NewChat(ctx context.Context, taskID, name string, sameWo
 		return "", err
 	}
 	_, message, err := engine.application.NewChat(ctx, app.NewChatRequest{Caller: caller, Name: name, SameWorktree: sameWorktree,
-		Brief: brief, Focus: true})
+		Brief: brief, Focus: true, Here: true})
 	return message, err
 }
 

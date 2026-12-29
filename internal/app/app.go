@@ -47,6 +47,9 @@ type App struct {
 	orcaCheck          orcaAvailability
 	backgroundLock     backgroundLock
 	refreshing         atomic.Bool
+	// Here is where this process runs, so chats open where the person is: tmux for the terminal
+	// home and commands (also when empty), orca for taskdeck rpc --surface orca.
+	Here string
 }
 
 // backgroundLock is the open background.lock while this process holds it.

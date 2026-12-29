@@ -254,9 +254,13 @@ func (model Model) runTaskAction(action string) (tea.Model, tea.Cmd) {
 		case "x":
 			model.form = retireChatForm(task, chat)
 			return model, nil
+		case "m":
+			return model.moveChat(task, chat.ID, chat.Name)
 		}
 	}
 	switch action {
+	case "m":
+		return model.moveChat(task, "", "the main chat")
 	case "s":
 		model.form = newChatForm(task)
 		return model, nil
@@ -301,6 +305,20 @@ func (model Model) openChat(task store.Task, chat store.Chat) (tea.Model, tea.Cm
 	application := model.application
 	return model, runOperation(func() (operationFinishedMessage, error) {
 		result, err := application.OpenChat(context.Background(), task.ID, chat.ID, true)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: result.Message, quit: result.AttachCommand != ""}, nil
+	})
+}
+
+// moveChat brings a chat (chatID "" is the task's main chat) to the terminal: it stops it where
+// it runs and resumes it here.
+func (model Model) moveChat(task store.Task, chatID, name string) (tea.Model, tea.Cmd) {
+	model.message = "moving " + name + " here…"
+	application := model.application
+	return model, runOperation(func() (operationFinishedMessage, error) {
+		result, err := application.MoveChatHere(context.Background(), task.ID, chatID)
 		if err != nil {
 			return operationFinishedMessage{}, err
 		}
@@ -649,7 +667,7 @@ func (model Model) newChatCommand(current *form) (tea.Cmd, error) {
 			return operationFinishedMessage{}, err
 		}
 		_, message, err := application.NewChat(context.Background(), app.NewChatRequest{Caller: caller, Name: name,
-			SameWorktree: same, Brief: brief, Focus: true})
+			SameWorktree: same, Brief: brief, Focus: true, Here: true})
 		if err != nil {
 			return operationFinishedMessage{}, err
 		}

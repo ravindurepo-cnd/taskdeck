@@ -99,7 +99,10 @@ func (app *App) addCodeTask(ctx context.Context, request AddRequest) (AddResult,
 	if branch == "" {
 		branch = "task-" + app.Now().Format("20060102-150405")
 	}
-	surface := app.defaultSurface(ctx)
+	surface := app.chosenSurface(ctx)
+	if request.Caller != nil {
+		surface = app.startingSurface(ctx, request.Caller.Chat)
+	}
 	worktree, orcaWorkspace, err := app.createTaskWorktree(ctx, surface.Name(), repoRoot, branch, base, request.Title)
 	if err != nil {
 		return AddResult{}, err

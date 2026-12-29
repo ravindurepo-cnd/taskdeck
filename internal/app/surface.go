@@ -64,23 +64,49 @@ func (app *App) surfaceFor(ctx context.Context, chat store.Chat) Surface {
 	return tmuxSurface{app: app}
 }
 
-// defaultSurface is where new chats start: the surface config.json names, or with "auto" Orca
-// when it is running and tmux otherwise.
-func (app *App) defaultSurface(ctx context.Context) Surface {
-	switch app.Config.Surface {
-	case config.SurfaceTmux:
-		return tmuxSurface{app: app}
-	default:
-		if app.orcaAvailable(ctx) {
-			return orcaSurface{app: app}
-		}
-		return tmuxSurface{app: app}
+// wantedPlace is where chats open from this process: the place config.json forces, else where
+// this process runs (see App.Here).
+func (app *App) wantedPlace() string {
+	if app.Config.Surface == config.SurfaceTmux || app.Config.Surface == config.SurfaceOrca {
+		return app.Config.Surface
 	}
+	return valueOr(app.Here, store.SurfaceTmux)
 }
 
-// surfaceProblem is the BROKEN-line note when config.json asks for Orca and Orca is not running.
+// placeIsForced reports whether config.json forces one place for every chat.
+func (app *App) placeIsForced() bool {
+	return app.Config.Surface == config.SurfaceTmux || app.Config.Surface == config.SurfaceOrca
+}
+
+// chosenSurface is where chats open and start from this process (see wantedPlace); Orca only
+// while it answers, else tmux.
+func (app *App) chosenSurface(ctx context.Context) Surface {
+	if app.wantedPlace() == store.SurfaceOrca && app.orcaAvailable(ctx) {
+		return orcaSurface{app: app}
+	}
+	return tmuxSurface{app: app}
+}
+
+// startingSurface is where a chat asked for by another chat starts: where that chat runs, unless
+// config.json forces a place or no chat asked.
+func (app *App) startingSurface(ctx context.Context, caller store.Chat) Surface {
+	if caller.ID != "" && !app.placeIsForced() {
+		return app.surfaceFor(ctx, caller)
+	}
+	return app.chosenSurface(ctx)
+}
+
+// runningElsewhere says where a chat already runs, for a chat opened from the other place.
+func runningElsewhere(chat store.Chat, place Surface) error {
+	if place.Name() == store.SurfaceOrca {
+		return fmt.Errorf("%q is running in Orca; press m to move it here", chat.Name)
+	}
+	return fmt.Errorf("%q is running in taskdeck's terminal window; press m to move it here", chat.Name)
+}
+
+// surfaceProblem is the BROKEN-line note when chats should open in Orca and Orca is not running.
 func (app *App) surfaceProblem(ctx context.Context) string {
-	if app.Config.Surface == config.SurfaceOrca && !app.orcaAvailable(ctx) {
+	if app.wantedPlace() == store.SurfaceOrca && !app.orcaAvailable(ctx) {
 		return "Orca not reachable; using tmux"
 	}
 	return ""
@@ -116,10 +142,11 @@ func (app *App) chatCommand(task store.Task, chat *store.Chat) ([]string, string
 		"new " + agent.Kind() + " session seeded with the brief", nil
 }
 
-// OpenChat brings one chat of a task to the front on its surface, resuming it when it is not
-// running there. It refuses a chat whose session runs somewhere else (another terminal, a
-// background session), since two agents writing one session would corrupt it. Opening a chat
-// unparks its task and clears a passed wake time.
+// OpenChat brings one chat of a task to the front where chats open from this process (see
+// chosenSurface), resuming it when it is not running there; it then belongs to that place. It
+// refuses a chat still running in the other place (m moves it) or whose session runs somewhere
+// else (another terminal, a background session), since two agents writing one session would
+// corrupt it. Opening a chat unparks its task and clears a passed wake time.
 func (app *App) OpenChat(ctx context.Context, taskID, chatID string, focus bool) (ResumeResult, error) {
 	task, chat, err := app.chatByID(taskID, chatID)
 	if err != nil {
@@ -128,7 +155,10 @@ func (app *App) OpenChat(ctx context.Context, taskID, chatID string, focus bool)
 	if chat.Retired {
 		return ResumeResult{}, fmt.Errorf("%q is retired; restore it first", chat.Name)
 	}
-	surface := app.surfaceFor(ctx, chat)
+	surface, own := app.chosenSurface(ctx), app.surfaceFor(ctx, chat)
+	if own.Name() != surface.Name() && own.IsOpen(ctx, task, chat) {
+		return ResumeResult{}, runningElsewhere(chat, own)
+	}
 	if !surface.IsOpen(ctx, task, chat) && app.chatRunsElsewhere(ctx, task, chat, surface.Holds(ctx, task, chat)) {
 		return ResumeResult{}, fmt.Errorf("%s's chat %q is open outside this workspace (another terminal or "+
 			"Orca); finish or close it there first, then open it here", task.Title, chat.Name)
@@ -148,6 +178,7 @@ func (app *App) OpenChat(ctx context.Context, taskID, chatID string, focus bool)
 	}
 	chat, err = app.changeChat(task.ID, chat.ID, func(current *store.Chat) error {
 		current.SessionID, current.PreviousSessions = planned.SessionID, planned.PreviousSessions
+		current.Surface = surface.Name()
 		if opened.Terminal != "" {
 			current.OrcaTerminal = opened.Terminal
 		}

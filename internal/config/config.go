@@ -102,8 +102,11 @@ type Config struct {
 	BaseBranches map[string]string `json:"base_branches,omitempty"`
 }
 
-// Surfaces config.json's surface can name; "" and "auto" use Orca when it answers.
+// Places config.json's surface can name: "here" (the default) opens chats where the person is,
+// in the terminal or in Orca; "tmux" and "orca" force one place. "auto", from before, reads as
+// "here".
 const (
+	SurfaceHere = "here"
 	SurfaceAuto = "auto"
 	SurfaceOrca = "orca"
 	SurfaceTmux = "tmux"
@@ -144,7 +147,7 @@ func Defaults() Config {
 		ClaudeBin:         "claude",
 		Mouse:             &enabled,
 		Notifications:     &notify,
-		Surface:           SurfaceAuto,
+		Surface:           SurfaceHere,
 		OrcaBin:           DefaultOrcaBin,
 	}
 }
@@ -215,7 +218,7 @@ func (config Config) fillZeroValuesWithDefaults() Config {
 	if config.SummaryModel == "" {
 		config.SummaryModel = defaults.SummaryModel
 	}
-	if config.Surface == "" {
+	if config.Surface == "" || config.Surface == SurfaceAuto {
 		config.Surface = defaults.Surface
 	}
 	if config.OrcaBin == "" {

@@ -53,7 +53,7 @@ func (app *App) Resume(ctx context.Context, id string) (ResumeResult, error) {
 		}
 		if len(store.LiveChats(chats)) == 0 && task.WorkDir() != "" {
 			chat, opened, err := app.startChat(ctx, *task, store.Chat{Name: "main", Directory: task.WorkDir(),
-				Surface: app.defaultSurface(ctx).Name(), State: store.ChatIdle, LastActivity: app.Now()}, "", true)
+				Surface: app.chosenSurface(ctx).Name(), State: store.ChatIdle, LastActivity: app.Now()}, "", true)
 			if err != nil {
 				return ResumeResult{}, err
 			}

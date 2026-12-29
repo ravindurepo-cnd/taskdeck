@@ -16,10 +16,14 @@ tmux you use) whose first window is the home screen. Run `taskdeck` again from a
 back; `q` on the home screen leaves and keeps everything running.
 
 **A task holds chats.** A code task has a main chat and any number of sub-chats (for example an
-"api fix" and a "backfill" split off the same ticket), each usually in its own worktree. Each
-chat runs on a **surface**: a terminal in its Orca workspace when Orca is running (so Orca's
-sidebar and phone app show it), or a window of the tmux workspace otherwise. `"surface"` in
-config.json picks: `auto` (default), `orca` or `tmux`.
+"api fix" and a "backfill" split off the same ticket), each usually in its own worktree.
+
+**Chats open where you are.** Enter in the terminal home opens a chat in taskdeck's terminal
+window; Enter in the Orca panel opens it in an Orca terminal (which Orca's phone app shows). A
+chat still running in the other place is never opened twice: press `m` to move it here (it stops
+there and resumes here, same conversation; a chat in the middle of working is not moved). A new
+chat an agent starts opens where that agent runs. To force one place, set `"surface"` in
+config.json to `"tmux"` or `"orca"`; the default is `"here"`.
 
 Inside a chat, a slim bar at the bottom always shows **⌂ Home**, **⏸ Park** and **✓ Done**, plus
 how many tasks need you. Click them, or press `Ctrl-b h`, `Ctrl-b P`, `Ctrl-b D`.
@@ -54,6 +58,7 @@ clickable; click a selected row again to open it.
 | `s` | new chat for this task, from a short brief, in its own worktree or this folder |
 | `h` | hand off: a fresh chat from a brief replaces the chat (taskdeck writes the brief if you leave it empty) |
 | `x` | on a chat row: retire the chat (its transcript and worktree stay) |
+| `m` | move a chat here (on a task row: its main chat), for a chat running in Orca |
 | `l` | chats: open one of the task's chats, or file another chat under it (paste a session id to find one) |
 | `a` | new task (a code task creates a branch, worktree and chat) |
 | `i` | import an existing worktree (also the **⇣ Import** button) |
@@ -145,7 +150,7 @@ Claude Code keeps transcripts, and how that was verified, is in `docs/claude-cod
 
 `stale_after_default` (24h), `brief_every_turns` (5), `tmux_session` (taskdeck), `claude_bin`
 (claude), `default_repo`, `mouse` (true), `notifications` (true), `auto_summary` (true),
-`summary_model` (haiku), `surface` (auto), `orca_bin` (the Orca app's `orca`), `base_branches`
+`summary_model` (haiku), `surface` (here), `orca_bin` (the Orca app's `orca`), `base_branches`
 (per repo root, the branch new tickets start from). `resume_max_messages` (200) and
 `resume_max_age` (72h) mark **⇢ Handoff (suggested)** on a chat that has grown that long or old.
 Prompts and preferences live in `~/.taskdeck/prompts/`.

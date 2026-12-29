@@ -616,8 +616,8 @@ func (model Model) renderFooter(width int) string {
 		{"d", "done"}, {"n", "needs me"}, {"s", "new chat"}, {"h", "handoff"}, {"a", "new"}, {"i", "import"}, {"c", "ask"},
 		{"/", "search"}, {"q", "leave"}}
 	if _, isChatRow := model.selectedChat(); isChatRow && model.form == nil && !model.searching {
-		hints = [][2]string{{"↑↓", "move"}, {"1-9", "pick"}, {"⏎", "open chat"}, {"n", "done with it"}, {"x", "retire"},
-			{"h", "handoff"}, {"s", "new chat"}, {"u", "update task"}, {"q", "leave"}}
+		hints = [][2]string{{"↑↓", "move"}, {"1-9", "pick"}, {"⏎", "open chat"}, {"m", "move here"}, {"n", "done with it"},
+			{"x", "retire"}, {"h", "handoff"}, {"s", "new chat"}, {"u", "update task"}, {"q", "leave"}}
 	}
 	switch {
 	case model.form != nil && model.form.kind == formLinkChat:
