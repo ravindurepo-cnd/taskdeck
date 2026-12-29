@@ -90,3 +90,16 @@ func TestParseRpcSurface(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestParseWalkModes(t *testing.T) {
+	parsed, err := parseWalk([]string{"--mode", "ticket", "--task", "2026"})
+	if err != nil || parsed.Mode != "ticket" || parsed.TaskID != "2026" || parsed.Info {
+		t.Errorf("parsed = %+v, err = %v", parsed, err)
+	}
+	if info, err := parseWalk([]string{"--info", "--json"}); err != nil || !info.Info {
+		t.Errorf("info = %+v, err = %v", info, err)
+	}
+	if _, err := parseWalk([]string{"--mode", "x"}); err == nil || err.Error() != "--mode takes last, ticket, commit or flow" {
+		t.Errorf("err = %v", err)
+	}
+}

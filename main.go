@@ -46,6 +46,9 @@ const usage = `usage:
   taskdeck handoff [--task <id>] [--brief -|<file>]
                                  replace this chat with a fresh one from a brief
   taskdeck skill install         teach agents the commands above
+  taskdeck walk [--task <id>] [--chat <id>] [--mode last|ticket|commit|flow]
+                                 walk through a chat's changes in Neovim, with a helper
+  taskdeck walk --info --json    the ranges a walkthrough of this folder can show
   taskdeck rpc                   serve the board and actions as JSON lines on stdin/stdout
                                  (for the Orca panel)
   taskdeck sync                  refresh every chat from Claude Code, Orca and transcripts
@@ -104,6 +107,8 @@ func run(arguments []string) int {
 		return runSkill(rest)
 	case "rpc":
 		return runRpc(application, rest)
+	case "walk":
+		return runWalk(application, rest)
 	case "sync":
 		return runSync(application)
 	case "doctor":
