@@ -17,7 +17,38 @@ function M.create(walk)
   pcall(vim.treesitter.start, conversation, "markdown")
   vim.bo[input].filetype = "taskdeck-walk-input"
   vim.b[input].completion = false
-  walk.chat = { conversation = conversation, input = input, windows = {}, messages = { { who = "note", text = M.keys_footer } } }
+  walk.chat = { conversation = conversation, input = input, windows = {}, cards = {}, current = nil, keys_shown = false }
+end
+
+--- The card for key (made when new, titled title when given): one part of the code's
+--- explanation and the questions asked there. asked holds the explanations already asked for.
+function M.card(walk, key, title)
+  local card = walk.chat.cards[key]
+  if not card then
+    card = { title = "", messages = {}, asked = {} }
+    walk.chat.cards[key] = card
+  end
+  if title then
+    card.title = title
+  end
+  return card
+end
+
+--- Shows key's card in the chat, and only it. The first card shown also lists the keys.
+function M.show_card(walk, key, title)
+  local card = M.card(walk, key, title)
+  if not walk.chat.keys_shown then
+    walk.chat.keys_shown = true
+    table.insert(card.messages, 1, { who = "note", text = M.keys_footer })
+  end
+  walk.chat.current = key
+  M.render(walk)
+  return card
+end
+
+--- The card key names, or the shown card when key is nil.
+local function card_for(walk, key)
+  return M.card(walk, key or walk.chat.current or "start")
 end
 
 --- The button bar shown at the top of the conversation; each button is clickable.
@@ -100,10 +131,15 @@ function M.close_windows(walk)
   end
 end
 
---- Redraws the conversation from its messages and keeps the newest line in view.
+--- Redraws the conversation from the shown card's title, messages and status, keeping the newest
+--- line in view.
 function M.render(walk)
+  local card = walk.chat.cards[walk.chat.current]
   local lines = {}
-  for _, message in ipairs(walk.chat.messages) do
+  if card and card.title ~= "" then
+    vim.list_extend(lines, { "── " .. card.title, "" })
+  end
+  for _, message in ipairs(card and card.messages or {}) do
     local label = message.who == "you" and "you: " or (message.who == "note" and "· " or "helper: ")
     local text_lines = vim.split(message.text, "\n", { plain = true })
     for index, line in ipairs(text_lines) do
@@ -111,8 +147,8 @@ function M.render(walk)
     end
     table.insert(lines, "")
   end
-  if walk.chat.status then
-    table.insert(lines, "· " .. walk.chat.status)
+  if card and card.status then
+    table.insert(lines, "· " .. card.status)
   end
   local buffer = walk.chat.conversation
   vim.bo[buffer].modifiable = true
@@ -125,32 +161,35 @@ function M.render(walk)
   end
 end
 
---- Shows a status line under the conversation ("thinking…"), or none when text is nil.
-function M.set_status(walk, text)
-  walk.chat.status = text
+--- Shows a status line ("thinking…") at the end of key's card (the shown card when nil), or
+--- none when text is nil.
+function M.set_status(walk, text, key)
+  card_for(walk, key).status = text
   M.render(walk)
 end
 
---- Adds a message: who is "you", "helper" or "note".
-function M.add(walk, who, text)
-  table.insert(walk.chat.messages, { who = who, text = text })
+--- Adds a message to key's card (the shown card when nil): who is "you", "helper" or "note".
+function M.add(walk, who, text, key)
+  table.insert(card_for(walk, key).messages, { who = who, text = text })
   M.render(walk)
 end
 
---- Adds streamed text to the helper's newest message, starting one when needed.
-function M.stream(walk, delta)
-  local newest = walk.chat.messages[#walk.chat.messages]
+--- Adds streamed text to the helper's newest message in key's card, starting one when needed.
+function M.stream(walk, delta, key)
+  local messages = card_for(walk, key).messages
+  local newest = messages[#messages]
   if not newest or newest.who ~= "helper" or newest.finished then
-    table.insert(walk.chat.messages, { who = "helper", text = "" })
-    newest = walk.chat.messages[#walk.chat.messages]
+    table.insert(messages, { who = "helper", text = "" })
+    newest = messages[#messages]
   end
   newest.text = newest.text .. delta
   M.render(walk)
 end
 
---- Marks the helper's newest message finished, so the next answer starts a new one.
-function M.finish(walk)
-  local newest = walk.chat.messages[#walk.chat.messages]
+--- Marks the helper's newest message in key's card finished, so the next answer starts a new one.
+function M.finish(walk, key)
+  local messages = card_for(walk, key).messages
+  local newest = messages[#messages]
   if newest and newest.who == "helper" then
     newest.finished = true
   end

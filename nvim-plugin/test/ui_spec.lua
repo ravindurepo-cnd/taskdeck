@@ -77,6 +77,16 @@ local function helper_starts(log)
     vim.fn.filereadable(log) == 1 and vim.fn.readfile(log) or {})
 end
 
+local function count_answers(text)
+  local _, answers = text:gsub("helper:", "")
+  return answers
+end
+
+--- Waits until the helper has been sent count messages and has answered them all.
+local function wait_for_answers(log, count)
+  return vim.wait(6000, function() return #sent_messages(log) >= count and state.current.running == nil end)
+end
+
 local function close_all()
   if state.current then
     walk.close()
@@ -99,6 +109,70 @@ local function overlaps(first, second)
 end
 
 return {
+  ["each section shows only its own explanation"] = function()
+    local _, log = open("commit")
+    wait_for_answers(log, 1)
+    walk.next()
+    wait_for_answers(log, 2)
+    local text = conversation_text()
+    close_all()
+    assert(count_answers(text) == 1 and text:find("Section 2 of 3", 1, true), text)
+  end,
+  ["going back shows the saved explanation without asking again"] = function()
+    local _, log = open("commit")
+    wait_for_answers(log, 1)
+    walk.next()
+    wait_for_answers(log, 2)
+    walk.previous()
+    vim.wait(700)
+    local messages, text = sent_messages(log), conversation_text()
+    close_all()
+    assert(#messages == 2, vim.inspect(messages))
+    assert(count_answers(text) == 1 and text:find("Section 1 of 3", 1, true), text)
+  end,
+  ["a question stays with its section"] = function()
+    local _, log = open("commit")
+    wait_for_answers(log, 1)
+    walk.ask_question("what does line 2 do?")
+    wait_for_answers(log, 2)
+    walk.next()
+    wait_for_answers(log, 3)
+    local section_two = conversation_text()
+    walk.previous()
+    local section_one = conversation_text()
+    close_all()
+    assert(not section_two:find("what does line 2 do?", 1, true), section_two)
+    assert(section_one:find("what does line 2 do?", 1, true) and count_answers(section_one) == 2, section_one)
+  end,
+  ["an answer that arrives after moving on stays with its section"] = function()
+    vim.env.FAKE_CLAUDE_DELAY = "0.6"
+    local _, log = open("commit")
+    vim.env.FAKE_CLAUDE_DELAY = nil
+    walk.next()
+    wait_for_answers(log, 2)
+    local section_two = conversation_text()
+    walk.previous()
+    vim.wait(500)
+    local section_one, messages = conversation_text(), sent_messages(log)
+    close_all()
+    assert(count_answers(section_two) == 1, section_two)
+    assert(count_answers(section_one) == 1, section_one)
+    assert(#messages == 2, vim.inspect(messages))
+  end,
+  ["a section skipped before it was explained is explained on return"] = function()
+    vim.env.FAKE_CLAUDE_DELAY = "0.5"
+    local _, log = open("commit")
+    vim.env.FAKE_CLAUDE_DELAY = nil
+    walk.next()
+    walk.next()
+    wait_for_answers(log, 2)
+    walk.previous()
+    wait_for_answers(log, 3)
+    local messages, text = sent_messages(log), conversation_text()
+    close_all()
+    assert(#messages == 3 and messages[3]:find("Section 2 of 3", 1, true), vim.inspect(messages))
+    assert(count_answers(text) == 1, text)
+  end,
   ["the last turn shows a file the agent made earlier as unchanged, not deleted"] = function()
     local folder = repository(false)
     vim.fn.writefile({ "made by the agent" }, folder .. "/u.go")
@@ -253,8 +327,6 @@ return {
     assert(sent_messages(log)[2]:find("Section 2 of 3", 1, true), sent_messages(log)[2])
     walk.previous()
     assert(state.current.index == 1)
-    assert(vim.wait(5000, function() return #sent_messages(log) >= 3 end), vim.inspect(sent_messages(log)))
-    assert(sent_messages(log)[3]:find("Section 1 of 3", 1, true), sent_messages(log)[3])
     close_all()
   end,
   ["line by line moves one changed line"] = function()

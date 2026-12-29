@@ -124,7 +124,8 @@ function M.call(json_string)
   if not walk then
     return answer("No walkthrough is open", true)
   end
-  if (request.tool == "walk_show" or request.tool == "walk_goto") and walk.running and walk.running.stale then
+  local answering_elsewhere = walk.running and walk.chat and walk.running.card ~= walk.chat.current
+  if (request.tool == "walk_show" or request.tool == "walk_goto") and answering_elsewhere then
     return answer("The person has moved on, so this was not shown.", false)
   end
   local handler = handlers[request.tool]

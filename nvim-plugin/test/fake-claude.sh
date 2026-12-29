@@ -8,7 +8,7 @@ if [ -n "$FAKE_CLAUDE_ARGS_LOG" ]; then
   printf 'START %s\n' "$*" >> "$FAKE_CLAUDE_ARGS_LOG"
 fi
 if [ -n "$FAKE_CLAUDE_ENV_LOG" ]; then
-  env > "$FAKE_CLAUDE_ENV_LOG"
+  env > "$FAKE_CLAUDE_ENV_LOG.partial" && mv "$FAKE_CLAUDE_ENV_LOG.partial" "$FAKE_CLAUDE_ENV_LOG"
 fi
 if [ -n "$FAKE_CLAUDE_FAIL" ]; then
   echo "Not logged in · Please run /login" >&2
