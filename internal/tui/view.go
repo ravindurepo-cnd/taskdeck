@@ -102,17 +102,25 @@ func (model Model) renderCounts(compact bool) string {
 		return lipgloss.NewStyle().Foreground(color).Render("●") + " " + styleMuted.Render(text)
 	}
 	if compact {
-		return strings.Join([]string{
+		parts := []string{
 			dot(colorYourMove, fmt.Sprint(counts[store.GroupNeedsYou])),
 			dot(colorRunning, fmt.Sprint(counts[store.GroupInProgress])),
 			dot(colorParked, fmt.Sprint(counts[store.GroupParked])),
-		}, "  ")
+		}
+		if model.board.NotInTaskdeck > 0 {
+			parts = append(parts, dot(colorFaint, formatCount(model.board.NotInTaskdeck)+" not in taskdeck"))
+		}
+		return strings.Join(parts, "  ")
 	}
-	return strings.Join([]string{
+	parts := []string{
 		dot(colorYourMove, fmt.Sprintf("%d need you", counts[store.GroupNeedsYou])),
 		dot(colorRunning, fmt.Sprintf("%d in progress", counts[store.GroupInProgress])),
 		dot(colorParked, fmt.Sprintf("%d parked", counts[store.GroupParked])),
-	}, "   ")
+	}
+	if model.board.NotInTaskdeck > 0 {
+		parts = append(parts, dot(colorFaint, formatCount(model.board.NotInTaskdeck)+" not in taskdeck (O)"))
+	}
+	return strings.Join(parts, "   ")
 }
 
 // renderBody puts the card beside the list on wide terminals and under it otherwise.
@@ -641,7 +649,7 @@ func (model Model) renderFooter(width int) string {
 		return " " + truncateText(style.Render(icon+oneLine(model.message)), width-2)
 	}
 	hints := [][2]string{{"↑↓", "move"}, {"1-9", "pick"}, {"⏎", "open"}, {"u", "update"}, {"e", "details"}, {"p", "park"},
-		{"d", "done"}, {"n", "needs me"}, {"s", "new chat"}, {"h", "handoff"}, {"w", "walk through"}, {"a", "new"}, {"i", "import"}, {"c", "ask"},
+		{"d", "done"}, {"X", "delete"}, {"n", "needs me"}, {"s", "new chat"}, {"h", "handoff"}, {"w", "walk through"}, {"a", "new"}, {"i", "import"}, {"c", "ask"},
 		{"/", "search"}, {"q", "leave"}}
 	if _, isChatRow := model.selectedChat(); isChatRow && model.form == nil && !model.searching {
 		hints = [][2]string{{"↑↓", "move"}, {"1-9", "pick"}, {"⏎", "open chat"}, {"m", "move here"}, {"w", "walk through"}, {"n", "done with it"},

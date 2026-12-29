@@ -97,6 +97,16 @@ type operationFinishedMessage struct {
 	quit      bool
 	assistant *bool
 	err       error
+	// followUp is a question to ask once the operation is done.
+	followUp *form
+}
+
+// orcaChecklistMessage carries Orca's worktrees no task holds, to sort in the checklist;
+// fromKey says the person pressed o, so an empty list is worth a word.
+type orcaChecklistMessage struct {
+	worktrees []app.OrcaWorktree
+	unsaved   map[string]string
+	fromKey   bool
 }
 
 // runOperation runs a flow off the UI goroutine and reports its outcome on the message line.
@@ -110,7 +120,36 @@ func runOperation(operation func() (operationFinishedMessage, error)) tea.Cmd {
 
 // Init syncs and loads the board and starts the refresh timer.
 func (model Model) Init() tea.Cmd {
-	return tea.Batch(model.syncAndLoadBoard(), scheduleRefresh())
+	return tea.Batch(model.syncAndLoadBoard(), scheduleRefresh(), model.firstOrcaChecklist())
+}
+
+// firstOrcaChecklist shows the checklist of Orca's worktrees the first time the home runs in Orca.
+func (model Model) firstOrcaChecklist() tea.Cmd {
+	application := model.application
+	return func() tea.Msg {
+		if !application.OrcaChecklistNeeded(context.Background()) {
+			return nil
+		}
+		return listOrcaWorktrees(application, false)
+	}
+}
+
+// openOrcaChecklist lists Orca's worktrees no task holds, for o.
+func (model Model) openOrcaChecklist() tea.Cmd {
+	application := model.application
+	return func() tea.Msg { return listOrcaWorktrees(application, true) }
+}
+
+func listOrcaWorktrees(application *app.App, fromKey bool) tea.Msg {
+	worktrees, err := application.UnlinkedWorktrees(context.Background())
+	if err != nil {
+		return operationFinishedMessage{err: err}
+	}
+	unsaved := map[string]string{}
+	for _, worktree := range worktrees {
+		unsaved[worktree.Path] = application.UnsavedWork(context.Background(), worktree.Path)
+	}
+	return orcaChecklistMessage{worktrees: worktrees, unsaved: unsaved, fromKey: fromKey}
 }
 
 // loadBoard re-reads the task folders, after something changed state.
@@ -155,6 +194,14 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return model, tea.Batch(model.syncAndLoadBoard(), scheduleRefresh())
 	case operationFinishedMessage:
 		return model.finishOperation(message)
+	case orcaChecklistMessage:
+		switch {
+		case len(message.worktrees) > 0 && model.form == nil:
+			model.form = checklistForm(message.worktrees, message.unsaved)
+		case message.fromKey && len(message.worktrees) == 0:
+			model.message = "every Orca worktree is in taskdeck"
+		}
+		return model, nil
 	case worktreesScannedMessage:
 		model.showScannedWorktrees(message)
 		return model, nil
@@ -183,6 +230,9 @@ func (model Model) finishOperation(message operationFinishedMessage) (tea.Model,
 		return model, model.loadBoard()
 	}
 	model.message, model.messageIsError = message.text, false
+	if message.followUp != nil {
+		model.form = message.followUp
+	}
 	if message.selectID != "" {
 		model.selectedID = message.selectID
 	}
@@ -231,6 +281,12 @@ func (model Model) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		model.form = newTaskForm(model.application.RememberedRepo())
 	case "i":
 		return model.openImport()
+	case "O":
+		if model.application.Here != store.SurfaceOrca {
+			model.message = "O sorts Orca's worktrees: open the home in Orca (⌘⇧H)"
+			return model, nil
+		}
+		return model, model.openOrcaChecklist()
 	case "c":
 		return model, model.toggleAssistant()
 	case "C":
@@ -297,6 +353,12 @@ func (model Model) runTaskAction(action string) (tea.Model, tea.Cmd) {
 		model.form = parkForm(task)
 	case "d":
 		model.form = doneForm(task)
+	case "X":
+		unsaved := ""
+		if task.Worktree != nil {
+			unsaved = model.application.UnsavedWork(context.Background(), *task.Worktree)
+		}
+		model.form = deleteForm(task, unsaved)
 	case "n":
 		return model, model.toggleNeedsMe(task.ID)
 	case "l":
@@ -676,6 +738,12 @@ func (model Model) formCommand(current *form) (tea.Cmd, error) {
 		return model.handoffCommand(current), nil
 	case formRetireChat:
 		return model.retireChatCommand(current), nil
+	case formOrcaChecklist:
+		return model.checklistCommand(current), nil
+	case formDelete:
+		return model.deleteCommand(current), nil
+	case formRemoveWorktree:
+		return model.removeWorktreeCommand(current), nil
 	default:
 		return model.editCommand(current)
 	}
@@ -788,7 +856,74 @@ func (model Model) doneCommand(current *form) tea.Cmd {
 		if err != nil {
 			return operationFinishedMessage{}, err
 		}
-		return operationFinishedMessage{text: app.DescribeDone(*task)}, nil
+		finished := operationFinishedMessage{text: app.DescribeDone(*task)}
+		unsaved, err := application.RemoveTaskWorktree(context.Background(), *task, false)
+		if err != nil {
+			finished.text += "; its worktree stays: " + err.Error()
+		} else if unsaved != "" {
+			finished.followUp = removeWorktreeForm(*task, unsaved)
+		}
+		return finished, nil
+	})
+}
+
+// checklistCommand brings in, deletes or ignores each Orca worktree as chosen, and remembers
+// that the first sort is done.
+func (model Model) checklistCommand(current *form) tea.Cmd {
+	application := model.application
+	choices := map[string]string{}
+	for _, worktree := range current.orcaWorktrees {
+		choices[worktree.Path] = current.choice(worktree.Path)
+	}
+	worktrees := current.orcaWorktrees
+	return runOperation(func() (operationFinishedMessage, error) {
+		counts := map[string]int{}
+		var problems []string
+		for _, worktree := range worktrees {
+			var err error
+			switch choices[worktree.Path] {
+			case "bring":
+				_, err = application.BringIn(context.Background(), worktree)
+			case "delete":
+				err = application.DeleteOrcaWorktree(context.Background(), worktree.Path)
+			case "ignore":
+				err = application.IgnoreWorktree(worktree.Path)
+			}
+			if err != nil {
+				problems = append(problems, worktree.Name+": "+err.Error())
+				continue
+			}
+			counts[choices[worktree.Path]]++
+		}
+		_ = application.SetOrcaChecklistDone()
+		text := fmt.Sprintf("brought in %d · deleted %d · ignored %d", counts["bring"], counts["delete"], counts["ignore"])
+		if len(problems) > 0 {
+			text += " · " + strings.Join(problems, "; ")
+		}
+		return operationFinishedMessage{text: text}, nil
+	})
+}
+
+// deleteCommand throws the task away after the person confirmed it.
+func (model Model) deleteCommand(current *form) tea.Cmd {
+	application, targetID := model.application, current.targetID
+	return runOperation(func() (operationFinishedMessage, error) {
+		task, err := application.Delete(context.Background(), targetID)
+		if err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: "deleted " + task.Title}, nil
+	})
+}
+
+// removeWorktreeCommand removes a finished task's worktree although it has unsaved work.
+func (model Model) removeWorktreeCommand(current *form) tea.Cmd {
+	application, task := model.application, *current.task
+	return runOperation(func() (operationFinishedMessage, error) {
+		if _, err := application.RemoveTaskWorktree(context.Background(), task, true); err != nil {
+			return operationFinishedMessage{}, err
+		}
+		return operationFinishedMessage{text: "removed the worktree of " + task.Title}, nil
 	})
 }
 

@@ -310,6 +310,10 @@ type State struct {
 	Notified         map[string]time.Time `json:"notified,omitempty"`
 	AssistantSession string               `json:"assistant_session,omitempty"`
 	AssistantStarted time.Time            `json:"assistant_started,omitempty"`
+	// OrcaIgnored lists Orca worktrees the person chose never to see in taskdeck.
+	OrcaIgnored []string `json:"orca_ignored,omitempty"`
+	// OrcaChecklistDone is set once the person sorted Orca's worktrees the first time.
+	OrcaChecklistDone bool `json:"orca_checklist_done,omitempty"`
 }
 
 // LoadState reads state.json; a missing or unreadable file is an empty state.

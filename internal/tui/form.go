@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"taskdeck/internal/app"
 	"taskdeck/internal/store"
 )
 
@@ -24,6 +25,9 @@ const (
 	formNewChat
 	formHandoff
 	formRetireChat
+	formOrcaChecklist
+	formDelete
+	formRemoveWorktree
 )
 
 type fieldKind int
@@ -66,6 +70,10 @@ type form struct {
 	targetID    string
 	chatID      string
 	listedRepo  string
+	// orcaWorktrees are the checklist's worktrees, one choice field each, keyed by path.
+	orcaWorktrees []app.OrcaWorktree
+	// task is the task a follow-up question is about (it may be in history already).
+	task *store.Task
 }
 
 // formAction is what a key did to a form.
@@ -337,6 +345,45 @@ func doneForm(task store.Task) *form {
 		danger:      true,
 		targetID:    task.ID,
 	}
+}
+
+// checklistOptions are what can happen to an Orca worktree no task holds.
+var checklistOptions = []choiceOption{{"leave", "Leave"}, {"bring", "Bring in"}, {"delete", "Delete"}, {"ignore", "Ignore"}}
+
+// checklistForm sorts Orca's worktrees that belong to no task: bring each in as a task, delete
+// it from Orca, ignore it for good, or leave it for later. unsaved says what each would lose.
+func checklistForm(worktrees []app.OrcaWorktree, unsaved map[string]string) *form {
+	current := &form{kind: formOrcaChecklist, title: "Orca worktrees not in taskdeck",
+		subtitle:    "For each one: bring it in as a task, delete it from Orca, or ignore it for good. ←→ choose · ⏎ apply · esc later",
+		submitLabel: "Apply", orcaWorktrees: worktrees}
+	for _, worktree := range worktrees {
+		label := worktree.Name
+		if lost := unsaved[worktree.Path]; lost != "" {
+			label += " · " + lost
+		}
+		current.fields = append(current.fields, choiceField(worktree.Path, label, checklistOptions, "leave"))
+	}
+	return current
+}
+
+// deleteForm confirms throwing a task away, naming the unsaved work its worktree would lose.
+func deleteForm(task store.Task, unsaved string) *form {
+	subtitle := "It goes to history"
+	if task.InOrca {
+		subtitle += " and its Orca worktree is removed"
+	}
+	if unsaved != "" {
+		subtitle += ", losing " + unsaved
+	}
+	return &form{kind: formDelete, title: "Delete “" + task.Title + "”?", subtitle: subtitle + ".", submitLabel: "✕ Delete",
+		danger: true, targetID: task.ID}
+}
+
+// removeWorktreeForm asks, after Done, whether to remove a worktree that still has unsaved work.
+func removeWorktreeForm(task store.Task, unsaved string) *form {
+	return &form{kind: formRemoveWorktree, title: "Remove the worktree of “" + task.Title + "” anyway?",
+		subtitle: "It has " + unsaved + ". Cancel keeps the folder and its Orca entry.", submitLabel: "Remove anyway",
+		danger: true, targetID: task.ID, task: &task}
 }
 
 // quickOptions answer Update in one click; "words" means read what was typed instead.

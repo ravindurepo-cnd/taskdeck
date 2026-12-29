@@ -139,6 +139,8 @@ type Board struct {
 	Problems      []string
 	Notes         map[string]string
 	AssistantOpen bool
+	// NotInTaskdeck counts Orca worktrees no task holds, when the home runs in Orca.
+	NotInTaskdeck int
 }
 
 // LoadBoard reads and ranks every open task by its own state and its chats, and runs the
@@ -175,6 +177,11 @@ func (app *App) LoadBoard() (Board, error) {
 		}
 		if missing := app.sessionsWithoutTranscript(task); len(missing) > 0 {
 			board.Notes[task.ID] = TranscriptNote(missing)
+		}
+	}
+	if app.Here == store.SurfaceOrca {
+		if unlinked, err := app.UnlinkedWorktrees(context.Background()); err == nil {
+			board.NotInTaskdeck = len(unlinked)
 		}
 	}
 	return board, nil
