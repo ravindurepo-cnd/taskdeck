@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"taskdeck/internal/claude/claudetest"
+	"taskdeck/internal/runner"
 	"taskdeck/internal/store"
 )
 
@@ -158,5 +159,21 @@ func TestToggleNeedsMe(t *testing.T) {
 	group, reason := store.Classify(*loadTask(t, application, task.ID), testNow, 24*time.Hour)
 	if group != store.GroupNeedsYou || reason != "waiting on you" {
 		t.Errorf("group = %s, reason = %q", group.Title(), reason)
+	}
+}
+
+func TestDoctorAsksForANewerOrcaForThePanel(t *testing.T) {
+	for version, wantNote := range map[string]bool{"1.4.237": true, "1.4.324": false, "1.10.0": false} {
+		application := newTestApp(t)
+		fakeRunnerOf(application).Respond = func(command runner.Command) (string, error) {
+			if command.Name == "orca" && len(command.Arguments) == 1 && command.Arguments[0] == "--version" {
+				return version + "\n", nil
+			}
+			return "", nil
+		}
+		report := application.Doctor().Format()
+		if strings.Contains(report, "Update Orca to 1.4.291 or newer to use the taskdeck panel") != wantNote {
+			t.Errorf("Orca %s:\n%s", version, report)
+		}
 	}
 }

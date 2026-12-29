@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"taskdeck/internal/claude"
+	"taskdeck/internal/orca"
 	"taskdeck/internal/store"
 )
 
@@ -111,15 +112,25 @@ type DoctorReport struct {
 	MissingTranscripts map[string][]string
 	Woken              []store.Task
 	StaleWorktrees     []string
+	OrcaVersion        string
 }
 
+// panelMinimumOrca is the oldest Orca that can show the taskdeck panel.
+const panelMinimumOrca = "1.4.291"
+
 // Doctor checks the tools on PATH, unreadable tasks, linked sessions with no transcript,
-// parked tasks whose wake time has passed, and worktrees left behind by archived tasks.
+// parked tasks whose wake time has passed, worktrees left behind by archived tasks, and whether
+// Orca is new enough for the taskdeck panel.
 func (app *App) Doctor() DoctorReport {
 	report := DoctorReport{
 		MissingTools:       app.missingTools(),
 		ConfigProblem:      app.ConfigProblem,
 		MissingTranscripts: map[string][]string{},
+	}
+	if app.Orca.Path != "" {
+		versionContext, cancel := context.WithTimeout(context.Background(), stateSourceTimeout)
+		report.OrcaVersion, _ = app.Orca.Version(versionContext)
+		cancel()
 	}
 	tasks, broken, _ := app.Store.List()
 	report.Broken = broken
@@ -197,6 +208,10 @@ func (report DoctorReport) Format() string {
 	}
 	for _, worktree := range report.StaleWorktrees {
 		lines = append(lines, "note  worktree can be removed: "+worktree)
+	}
+	if report.OrcaVersion != "" && !orca.VersionAtLeast(report.OrcaVersion, panelMinimumOrca) {
+		lines = append(lines, fmt.Sprintf("note  Update Orca to %s or newer to use the taskdeck panel (this is %s)",
+			panelMinimumOrca, report.OrcaVersion))
 	}
 	return strings.Join(lines, "\n") + "\n"
 }

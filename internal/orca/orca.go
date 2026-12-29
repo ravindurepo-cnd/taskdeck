@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -357,4 +358,27 @@ func ShellCommand(command []string) string {
 // InFolder runs command in folder, for a terminal of a workspace that contains the folder.
 func InFolder(folder string, command []string) []string {
 	return append([]string{"sh", "-c", `cd "$0" && exec "$@"`, folder}, command...)
+}
+
+// Version is the installed Orca's version, such as "1.4.326".
+func (client Client) Version(ctx context.Context) (string, error) {
+	output, err := client.Runner.Run(ctx, runner.Command{Name: client.Path, Arguments: []string{"--version"}})
+	return strings.TrimSpace(output), err
+}
+
+// VersionAtLeast reports whether version (such as "1.4.326") is minimum or newer, comparing
+// each dot-separated number in turn.
+func VersionAtLeast(version, minimum string) bool {
+	have, want := strings.Split(version, "."), strings.Split(minimum, ".")
+	for index := range want {
+		haveNumber, wantNumber := 0, 0
+		if index < len(have) {
+			haveNumber, _ = strconv.Atoi(strings.TrimSpace(have[index]))
+		}
+		wantNumber, _ = strconv.Atoi(want[index])
+		if haveNumber != wantNumber {
+			return haveNumber > wantNumber
+		}
+	}
+	return true
 }

@@ -122,6 +122,28 @@ terminal tab in an Orca folder workspace named "taskdeck" and run `taskdeck home
 `taskdeck rpc` serves the same board and actions as JSON lines on stdin and stdout, for the Orca
 panel that is coming next.
 
+## taskdeck inside Orca
+
+Orca 1.4.291 or newer shows taskdeck as a panel in its right sidebar: the same list, card and
+keys as the terminal home, with buttons for every action. To load it (once):
+
+```
+orca plugin dev load ~/Documents/taskdeck-phase-1/orca-plugin
+```
+
+Orca asks you to approve it, because it runs `taskdeck rpc` on your Mac (Settings → Plugins
+shows what it may do). Then click the taskdeck icon in the right sidebar, or "N need you" in
+Orca's status bar.
+
+- **Keys:** the terminal home's, plus `m` to move a chat into Orca. Enter on a chat opens it in an
+  Orca terminal, so it shows in Orca's phone app.
+- **Chats in folders Orca doesn't list** (such as `.claude/worktrees/…`) open in the Orca
+  workspace that contains the folder.
+- **Alerts** show as Orca notifications while the panel's helper runs.
+- **✦ Ask** opens in an Orca terminal; add the `~/.taskdeck` folder to Orca once for that.
+- The panel finds taskdeck at `~/.local/bin/taskdeck`; change it under the plugin's settings.
+- `taskdeck doctor` says when Orca is too old for the panel.
+
 ## Notifications
 
 - **Your Orca and Claude Code alerts keep working:** the workspace passes Orca's hook variables
