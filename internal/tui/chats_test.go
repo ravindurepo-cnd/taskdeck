@@ -250,3 +250,17 @@ func TestSecondMWaitsForTheFirst(t *testing.T) {
 		t.Error("Enter started the chat while it was being moved")
 	}
 }
+
+func TestWOpensAWalkthroughWindow(t *testing.T) {
+	application, fake := newTestApplication(t, false)
+	task := taskWithFourChats(t, application)
+	model := press(t, openModel(application), key("3"))
+	if !strings.Contains(plainView(model), "w walk through") {
+		t.Errorf("footer:\n%s", plainView(model))
+	}
+	press(t, model, key("w"))
+	window, opened := fake.Find("tmux -L taskdeck new-")
+	if !opened || !strings.Contains(window.String(), "walk --task "+task.ID+" --chat c2") {
+		t.Errorf("commands = %v", fake.CommandLines())
+	}
+}

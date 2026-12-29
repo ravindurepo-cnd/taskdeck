@@ -67,7 +67,7 @@ func TestWalkCommandKeepsTheDebugBridgeOut(t *testing.T) {
 		t.Errorf("launch = %+v", launch)
 	}
 	environment := strings.Join(launch.Environment, "\n")
-	if !strings.Contains(environment, "TASKDECK_WALK_TASK="+task.ID) || !strings.Contains(environment, "TASKDECK_WALK_CHAT=c1") ||
+	if !strings.Contains(environment, "TASKDECK_WALK_TASK="+task.ID) || !strings.Contains(environment, "TASKDECK_WALK_LAUNCHED=1") || !strings.Contains(environment, "TASKDECK_WALK_CHAT=c1") ||
 		!strings.Contains(environment, "TASKDECK_WALK_CLAUDE=") || !strings.Contains(environment, "TASKDECK_WALK_TASKDECK=") {
 		t.Errorf("environment = %q", launch.Environment)
 	}
@@ -95,3 +95,26 @@ func TestInstallWalkPluginWritesTheFiles(t *testing.T) {
 }
 
 var _ = store.KindCode
+
+func TestWalkInfoForAFolderNoTaskKnows(t *testing.T) {
+	application := newTestApp(t)
+	passGitThrough(application)
+	repository := gitRepository(t)
+	start := runGit(t, repository, "rev-parse", "HEAD")
+	runGit(t, repository, "checkout", "-q", "-b", "feature")
+	writeFile(t, filepath.Join(repository, "a.txt"), "feature\n")
+	runGit(t, repository, "commit", "-q", "-am", "second")
+	caller, err := application.WalkCallerFor(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := application.WalkInfo(context.Background(), caller)
+	resolvedRepository, _ := filepath.EvalSymlinks(repository)
+	if err != nil || info.Folder != resolvedRepository || info.TaskID != "" || info.Title != filepath.Base(repository) ||
+		info.TicketFrom != start || info.LastTurnFrom != "" {
+		t.Errorf("info = %+v, err = %v", info, err)
+	}
+	if _, err := application.WalkCallerFor(t.TempDir()); err == nil || err.Error() != "this folder is not in a git repository" {
+		t.Errorf("err = %v", err)
+	}
+}

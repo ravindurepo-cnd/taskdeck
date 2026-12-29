@@ -210,6 +210,20 @@ return {
     assert(state.current.layout == "float", state.current.layout)
     close_all()
   end,
+  ["a walkthrough taskdeck opened quits Neovim when it closes"] = function()
+    local quits = 0
+    local original = walk.quit_neovim
+    walk.quit_neovim = function() quits = quits + 1 end
+    vim.env.TASKDECK_WALK_LAUNCHED = "1"
+    open("commit")
+    walk.close()
+    vim.env.TASKDECK_WALK_LAUNCHED = nil
+    open("commit")
+    walk.close()
+    walk.quit_neovim = original
+    vim.cmd("silent! tabonly!")
+    assert(quits == 1, "quit " .. quits .. " times")
+  end,
   ["closing stops the helper and leaves the files alone"] = function()
     local folder = open("commit")
     local status = git(folder, "status", "--porcelain")

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"taskdeck/internal/app"
 	"testing"
 )
 
@@ -101,5 +103,16 @@ func TestParseWalkModes(t *testing.T) {
 	}
 	if _, err := parseWalk([]string{"--mode", "x"}); err == nil || err.Error() != "--mode takes last, ticket, commit or flow" {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestWalkInfoPrintsOnlyJSON(t *testing.T) {
+	var output strings.Builder
+	if err := writeWalkInfo(&output, app.WalkInfo{TaskID: "t1", Folder: "/w"}); err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(output.String()), &decoded); err != nil || decoded["taskId"] != "t1" {
+		t.Errorf("output %q: %v", output.String(), err)
 	}
 }

@@ -613,10 +613,10 @@ func (model Model) renderFooter(width int) string {
 		return " " + truncateText(style.Render(icon+oneLine(model.message)), width-2)
 	}
 	hints := [][2]string{{"↑↓", "move"}, {"1-9", "pick"}, {"⏎", "open"}, {"u", "update"}, {"e", "details"}, {"p", "park"},
-		{"d", "done"}, {"n", "needs me"}, {"s", "new chat"}, {"h", "handoff"}, {"a", "new"}, {"i", "import"}, {"c", "ask"},
+		{"d", "done"}, {"n", "needs me"}, {"s", "new chat"}, {"h", "handoff"}, {"w", "walk through"}, {"a", "new"}, {"i", "import"}, {"c", "ask"},
 		{"/", "search"}, {"q", "leave"}}
 	if _, isChatRow := model.selectedChat(); isChatRow && model.form == nil && !model.searching {
-		hints = [][2]string{{"↑↓", "move"}, {"1-9", "pick"}, {"⏎", "open chat"}, {"m", "move here"}, {"n", "done with it"},
+		hints = [][2]string{{"↑↓", "move"}, {"1-9", "pick"}, {"⏎", "open chat"}, {"m", "move here"}, {"w", "walk through"}, {"n", "done with it"},
 			{"x", "retire"}, {"h", "handoff"}, {"s", "new chat"}, {"u", "update task"}, {"q", "leave"}}
 	}
 	switch {

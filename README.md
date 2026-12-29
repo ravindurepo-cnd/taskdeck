@@ -145,6 +145,38 @@ Orca's status bar.
 - The panel finds taskdeck at `~/.local/bin/taskdeck`; change it under the plugin's settings.
 - `taskdeck doctor` says when Orca is too old for the panel.
 
+## Walk through the changes
+
+Press `w` on a code task or chat (the home screen or the Orca panel). Neovim opens on that chat's
+folder with a helper beside the code. Pick what to look at:
+
+1. What the agent changed in its last turn
+2. Everything on this ticket (since the branch started)
+3. Changes since the last commit
+4. How the code works (no diff; the helper plans a short tour)
+
+The old and new code sit side by side. The helper explains each part in a few short sentences
+and points at the lines. Ask it anything in the chat box, such as "where is this called from?";
+it searches, jumps there, and `\b` brings you back. The helper only reads; it never changes
+files.
+
+| Key | Does |
+| --- | --- |
+| `Tab` / `Shift-Tab` | next / previous part |
+| `\l` | line by line on or off |
+| `\a` | ask (type, then Enter; Esc goes back to the code) |
+| `\b` | back after a jump |
+| `\m` | switch between the changes and how the code works |
+| `\f` | chat beside the code or floating |
+| `\h` | hide or show the chat |
+| `\q` | close |
+
+The bar at the top of the chat has the same buttons for the mouse. From any terminal, run
+`taskdeck walk` in a git folder (`--mode last|ticket|commit|flow` skips the menu). "The agent's
+last turn" needs two finished turns: taskdeck saves a snapshot of the folder each time an agent
+finishes one (under `refs/taskdeck/snapshots/`, the newest 20 per chat; your files and staging
+are not touched).
+
 ## Notifications
 
 - **Your Orca and Claude Code alerts keep working:** the workspace passes Orca's hook variables

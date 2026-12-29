@@ -168,6 +168,10 @@ func (engine appEngine) MoveChat(ctx context.Context, taskID, chatID string) (st
 	return result.Message, err
 }
 
+func (engine appEngine) OpenWalk(ctx context.Context, taskID, chatID string) (string, error) {
+	return engine.application.OpenWalk(ctx, taskID, chatID)
+}
+
 func (engine appEngine) ToggleTaskNeed(_ context.Context, taskID string) (string, error) {
 	task, err := engine.application.ToggleNeedsMe(taskID)
 	if err != nil {

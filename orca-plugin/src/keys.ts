@@ -49,6 +49,8 @@ export function actionForKey(key: string, row: RowView | undefined): Action {
       return row.taskKind === 'code' ? { kind: 'call', method: 'task.open', params: task } : { kind: 'dialog', dialog: 'update' }
     case 'm':
       return { kind: 'call', method: 'chat.move', params: chat ?? task }
+    case 'w':
+      return { kind: 'call', method: 'walk.open', params: chat ?? task }
     case 'n':
       return chat ? { kind: 'call', method: 'chat.toggleNeed', params: chat } : { kind: 'call', method: 'task.toggleNeed', params: task }
     case 'x':

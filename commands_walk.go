@@ -38,7 +38,8 @@ func parseWalk(arguments []string) (walkArguments, error) {
 	return parsed, nil
 }
 
-// walkCaller is the chat a walkthrough is for: the one named, else the one running here.
+// walkCaller is the chat a walkthrough is for: the one named, else the one in this folder (or
+// the folder's repository when no task knows it). It prints nothing, so --info stays JSON.
 func walkCaller(application *app.App, parsed walkArguments) (app.Caller, error) {
 	if parsed.TaskID != "" {
 		taskID, err := application.Store.Resolve(parsed.TaskID)
@@ -47,7 +48,11 @@ func walkCaller(application *app.App, parsed walkArguments) (app.Caller, error) 
 		}
 		return application.CallerFor(taskID, parsed.ChatID)
 	}
-	return resolveCaller(application, "")
+	directory, err := os.Getwd()
+	if err != nil {
+		return app.Caller{}, err
+	}
+	return application.WalkCallerFor(directory)
 }
 
 // writeWalkInfo prints a folder's walkthrough ranges as JSON, for the Neovim plugin.

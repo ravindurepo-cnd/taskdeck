@@ -258,11 +258,15 @@ func (model Model) runTaskAction(action string) (tea.Model, tea.Cmd) {
 			return model, nil
 		case "m":
 			return model.moveChat(task, chat.ID, chat.Name)
+		case "w":
+			return model.openWalk(task, chat.ID)
 		}
 	}
 	switch action {
 	case "m":
 		return model.moveChat(task, "", "the main chat")
+	case "w":
+		return model.openWalk(task, "")
 	case "s":
 		model.form = newChatForm(task)
 		return model, nil
@@ -336,6 +340,16 @@ func (model Model) moveChat(task store.Task, chatID, name string) (tea.Model, te
 			return operationFinishedMessage{}, err
 		}
 		return operationFinishedMessage{text: result.Message, quit: result.AttachCommand != ""}, nil
+	})
+}
+
+// openWalk opens a walkthrough of a chat's changes (chatID "" is the task's main chat).
+func (model Model) openWalk(task store.Task, chatID string) (tea.Model, tea.Cmd) {
+	model.message = "opening a walkthrough…"
+	application := model.application
+	return model, runOperation(func() (operationFinishedMessage, error) {
+		message, err := application.OpenWalk(context.Background(), task.ID, chatID)
+		return operationFinishedMessage{text: message}, err
 	})
 }
 

@@ -177,3 +177,22 @@ func TestDoctorAsksForANewerOrcaForThePanel(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorAsksForNeovim(t *testing.T) {
+	for _, neovimInstalled := range []bool{false, true} {
+		application := newTestApp(t)
+		application.LookPath = func(file string) (string, error) {
+			if file == "nvim" && !neovimInstalled {
+				return "", errors.New("not found")
+			}
+			return "/usr/bin/" + file, nil
+		}
+		report := application.Doctor()
+		if hasNote := strings.Contains(report.Format(), "note  install Neovim (nvim) to walk through changes"); hasNote == neovimInstalled {
+			t.Errorf("Neovim installed %v:\n%s", neovimInstalled, report.Format())
+		}
+		if !neovimInstalled && report.HasProblems() {
+			t.Error("a missing Neovim counts as a problem; it is optional")
+		}
+	}
+}

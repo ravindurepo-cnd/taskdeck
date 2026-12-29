@@ -136,9 +136,10 @@ function renderChat(chat: ChatView): string {
 
 function renderButtons(row: RowView): string {
   const buttons: [string, string][] = row.kind === 'chat'
-    ? [['Enter', 'Open chat'], ['m', 'Move here'], ['n', 'Done with it'], ['h', 'Hand off'], ['x', 'Retire'], ['s', 'New chat']]
+    ? [['Enter', 'Open chat'], ['m', 'Move here'], ['w', 'Walk through'], ['n', 'Done with it'], ['h', 'Hand off'], ['x', 'Retire'],
+      ['s', 'New chat']]
     : [['Enter', row.taskKind === 'code' ? 'Open chat' : 'Update'], ['u', 'Update'], ['n', 'Needs me'], ['s', 'New chat'], ['h', 'Hand off'],
-      ['e', 'Details'], ['p', 'Park'], ['d', 'Done'], ['m', 'Move here']]
+      ['e', 'Details'], ['p', 'Park'], ['d', 'Done'], ['m', 'Move here'], ...(row.taskKind === 'code' ? [['w', 'Walk through']] as [string, string][] : [])]
   return `<div class="buttons">${buttons.map(([key, label], index) =>
     `<button class="${index === 0 ? 'primary' : ''}" data-action="${key}">${escapeHtml(label)}</button>`).join('')}</div>`
 }

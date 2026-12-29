@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -73,6 +74,11 @@ func (engine *fakeEngine) OpenTask(_ context.Context, taskID string) (string, er
 	engine.record("task.open", taskID, "")
 	return "opened", nil
 }
+func (engine *fakeEngine) OpenWalk(_ context.Context, taskID, chatID string) (string, error) {
+	engine.record("walk.open", taskID, chatID)
+	return "walking through", nil
+}
+
 func (engine *fakeEngine) MoveChat(_ context.Context, taskID, chatID string) (string, error) {
 	engine.record("chat.move", taskID, chatID)
 	return "moved", nil
@@ -249,6 +255,21 @@ func TestNewMethodsReachTheEngine(t *testing.T) {
 	defer engine.mutex.Unlock()
 	want := []string{"task.open t1 ", "chat.move t1 c2", "task.toggleNeed t1 "}
 	if strings.Join(engine.calls, "|") != strings.Join(want, "|") {
+		t.Errorf("calls = %q", engine.calls)
+	}
+}
+
+func TestWalkOpenReachesTheEngine(t *testing.T) {
+	engine := &fakeEngine{board: boardWithChatRows()}
+	send, next, stop := serve(t, engine, time.Hour)
+	defer stop()
+	send(`{"id":1,"method":"walk.open","params":{"task":"t1","chat":"c2"}}`)
+	if response := nextResponse(next, 1); !strings.Contains(fmt.Sprint(response["result"]), "walking through") {
+		t.Errorf("response = %v", response)
+	}
+	engine.mutex.Lock()
+	defer engine.mutex.Unlock()
+	if strings.Join(engine.calls, "|") != "walk.open t1 c2" {
 		t.Errorf("calls = %q", engine.calls)
 	}
 }

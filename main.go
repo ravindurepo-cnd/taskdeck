@@ -71,6 +71,7 @@ func run(arguments []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	defer application.WaitForSnapshots()
 	if len(arguments) == 0 {
 		return runWorkspace(application)
 	}

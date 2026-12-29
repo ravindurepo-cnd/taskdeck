@@ -619,7 +619,7 @@ function M.open(mode, options)
   local root = diff.root(info.folder)
   local walk = { id = walk_counter, info = info, folder = root, root = root, back_stack = {},
     options = options, session_id = new_session_id(), sent = 0, answered = 0, range_mode = mode,
-    launched_alone = options.info == nil and vim.env.TASKDECK_WALK_TASK ~= nil }
+    launched_alone = vim.env.TASKDECK_WALK_LAUNCHED == "1" }
   if mode == "flow" then
     start_view(walk, "normal")
     return
@@ -680,8 +680,13 @@ function M.close()
     pcall(vim.api.nvim_buf_delete, buffer, { force = true })
   end
   if walk.launched_alone then
-    vim.cmd("confirm qall")
+    M.quit_neovim()
   end
+end
+
+--- Quits a Neovim that taskdeck opened only for a walkthrough, asking about unsaved files.
+function M.quit_neovim()
+  vim.cmd("confirm qall")
 end
 
 --- Clicks on the chat's button bar: previous, next, float or side, diff or normal, hide.

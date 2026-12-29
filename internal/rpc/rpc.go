@@ -21,6 +21,7 @@ type Engine interface {
 	OpenChat(ctx context.Context, taskID, chatID string) (string, error)
 	OpenTask(ctx context.Context, taskID string) (string, error)
 	MoveChat(ctx context.Context, taskID, chatID string) (string, error)
+	OpenWalk(ctx context.Context, taskID, chatID string) (string, error)
 	ToggleTaskNeed(ctx context.Context, taskID string) (string, error)
 	NewChat(ctx context.Context, taskID, name string, sameWorktree bool, brief string) (string, error)
 	RetireChat(ctx context.Context, taskID, chatID string) error
@@ -193,6 +194,8 @@ func (served *Server) dispatch(ctx context.Context, method string, given params)
 		return messageResult(engine.OpenTask(ctx, given.Task))
 	case "chat.move":
 		return messageResult(engine.MoveChat(ctx, given.Task, given.Chat))
+	case "walk.open":
+		return messageResult(engine.OpenWalk(ctx, given.Task, given.Chat))
 	case "task.toggleNeed":
 		return messageResult(engine.ToggleTaskNeed(ctx, given.Task))
 	case "chat.new":

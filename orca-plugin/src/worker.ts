@@ -7,7 +7,7 @@ import type { BoardView } from './protocol.ts'
 /** The engine methods a panel may call through the worker. */
 export const engineMethods = new Set([
   'board.get', 'task.get', 'task.open', 'chat.open', 'chat.new', 'chat.retire', 'chat.restore', 'chat.toggleNeed',
-  'chat.move', 'task.new', 'task.update', 'task.park', 'task.done', 'task.edit', 'task.toggleNeed', 'handoff',
+  'chat.move', 'walk.open', 'task.new', 'task.update', 'task.park', 'task.done', 'task.edit', 'task.toggleNeed', 'handoff',
   'assistant.open', 'assistant.clear', 'hint.refresh'
 ])
 

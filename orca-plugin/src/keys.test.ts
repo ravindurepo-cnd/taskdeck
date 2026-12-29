@@ -24,6 +24,8 @@ test('Enter opens a chat row, a code task, or updates another task', () => {
 test('m moves a chat here, or the main chat from a task row', () => {
   assert.deepEqual(actionForKey('m', chatRow), { kind: 'call', method: 'chat.move', params: { task: 't1', chat: 'c2' } })
   assert.deepEqual(actionForKey('m', codeTaskRow), { kind: 'call', method: 'chat.move', params: { task: 't1' } })
+  assert.deepEqual(actionForKey('w', chatRow), { kind: 'call', method: 'walk.open', params: { task: 't1', chat: 'c2' } })
+  assert.deepEqual(actionForKey('w', codeTaskRow), { kind: 'call', method: 'walk.open', params: { task: 't1' } })
 })
 
 test('n marks a chat or a task as needing you, or not', () => {

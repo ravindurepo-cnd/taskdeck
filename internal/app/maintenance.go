@@ -114,6 +114,7 @@ type DoctorReport struct {
 	Woken              []store.Task
 	StaleWorktrees     []string
 	OrcaVersion        string
+	NeovimMissing      bool
 }
 
 // panelMinimumOrca is the oldest Orca that can show the taskdeck panel.
@@ -125,6 +126,7 @@ const panelMinimumOrca = "1.4.291"
 func (app *App) Doctor() DoctorReport {
 	report := DoctorReport{
 		MissingTools:       app.missingTools(),
+		NeovimMissing:      app.neovimMissing(),
 		ConfigProblem:      app.ConfigProblem,
 		MissingTranscripts: map[string][]string{},
 	}
@@ -155,6 +157,12 @@ func (app *App) Doctor() DoctorReport {
 	}
 	sort.Strings(report.StaleWorktrees)
 	return report
+}
+
+// neovimMissing reports that walkthroughs cannot open: they need Neovim, which nothing else does.
+func (app *App) neovimMissing() bool {
+	_, err := app.LookPath("nvim")
+	return err != nil
 }
 
 func (app *App) missingTools() []string {
@@ -213,6 +221,9 @@ func (report DoctorReport) Format() string {
 	if report.OrcaVersion != "" && !orca.VersionAtLeast(report.OrcaVersion, panelMinimumOrca) {
 		lines = append(lines, fmt.Sprintf("note  Update Orca to %s or newer to use the taskdeck panel (this is %s)",
 			panelMinimumOrca, report.OrcaVersion))
+	}
+	if report.NeovimMissing {
+		lines = append(lines, "note  install Neovim (nvim) to walk through changes")
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
