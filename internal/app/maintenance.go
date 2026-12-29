@@ -73,6 +73,7 @@ func (app *App) Sync() (SyncResult, error) {
 		result.FinishedTurns = append(result.FinishedTurns, finished...)
 		result.NowWaiting = append(result.NowWaiting, waiting...)
 	}
+	app.snapshotInBackground(result.FinishedTurns)
 	return result, nil
 }
 

@@ -49,6 +49,7 @@ type Chat struct {
 	Surface          string     `json:"surface"`
 	OrcaWorkspace    string     `json:"orca_workspace,omitempty"`
 	OrcaHome         string     `json:"orca_home,omitempty"`
+	Snapshots        []Snapshot `json:"snapshots,omitempty"`
 	OrcaTerminal     string     `json:"orca_terminal,omitempty"`
 	BriefPath        string     `json:"brief_path,omitempty"`
 	State            string     `json:"state,omitempty"`
@@ -133,4 +134,12 @@ func MainChat(chats []Chat) (Chat, bool) {
 		}
 	}
 	return Chat{}, false
+}
+
+// Snapshot is a commit of a chat's folder taken when its agent finished a turn, kept under Ref so
+// git does not collect it.
+type Snapshot struct {
+	At     time.Time `json:"at"`
+	Commit string    `json:"commit"`
+	Ref    string    `json:"ref"`
 }

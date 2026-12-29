@@ -112,6 +112,7 @@ func (app *App) addCodeTask(ctx context.Context, request AddRequest) (AddResult,
 	task.Worktree = &worktree
 	task.Repo = &repoRoot
 	task.Ticket = strings.TrimSpace(request.TicketKey)
+	task.Base = base
 	if request.Caller != nil {
 		task.SplitFrom = request.Caller.Task.ID
 	}

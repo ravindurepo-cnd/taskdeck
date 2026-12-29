@@ -52,6 +52,8 @@ type App struct {
 	Here string
 	// askTerminal is the Orca terminal this process last opened the assistant in.
 	askTerminal string
+	// snapshotJobs counts turn snapshots still being taken in the background.
+	snapshotJobs sync.WaitGroup
 }
 
 // backgroundLock is the open background.lock while this process holds it.

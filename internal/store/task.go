@@ -56,6 +56,7 @@ type Task struct {
 	AgentState  string     `json:"agent_state,omitempty"`
 	ChatSession string     `json:"chat_session,omitempty"`
 	Ticket      string     `json:"ticket,omitempty"`
+	Base        string     `json:"base,omitempty"`
 	SplitFrom   string     `json:"split_from,omitempty"`
 	StatusAt    time.Time  `json:"status_at,omitempty"`
 	// OrcaWritten remembers, per Orca workspace folder, what taskdeck last wrote there, so it
