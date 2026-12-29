@@ -64,8 +64,13 @@ func (app *App) Sync() (SyncResult, error) {
 		return SyncResult{}, err
 	}
 	snapshot := app.takeStateSnapshot(context.Background())
+	moved := app.syncWithOrca(context.Background(), tasks)
 	var result SyncResult
 	for index := range tasks {
+		if moved[tasks[index].ID] {
+			result.Changed++
+			continue
+		}
 		changed, finished, waiting := app.syncTaskChats(&tasks[index], snapshot)
 		if changed {
 			result.Changed++

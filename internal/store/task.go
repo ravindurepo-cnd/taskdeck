@@ -57,8 +57,10 @@ type Task struct {
 	ChatSession string     `json:"chat_session,omitempty"`
 	Ticket      string     `json:"ticket,omitempty"`
 	Base        string     `json:"base,omitempty"`
-	SplitFrom   string     `json:"split_from,omitempty"`
-	StatusAt    time.Time  `json:"status_at,omitempty"`
+	// InOrca is set once Orca lists the task's worktree, so its later removal there is noticed.
+	InOrca    bool      `json:"in_orca,omitempty"`
+	SplitFrom string    `json:"split_from,omitempty"`
+	StatusAt  time.Time `json:"status_at,omitempty"`
 	// OrcaWritten remembers, per Orca workspace folder, what taskdeck last wrote there, so it
 	// writes only changes and sets the unread dot once per need.
 	OrcaWritten map[string]OrcaFields `json:"orca_written,omitempty"`

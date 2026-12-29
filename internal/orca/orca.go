@@ -393,9 +393,14 @@ func (client Client) LaunchAgent(ctx context.Context, request LaunchRequest) (La
 	return launched, nil
 }
 
-// Agents lists the chats and terminal agents in the workspace at worktreePath.
+// Agents lists the chats and terminal agents in the workspace at worktreePath, or in every
+// workspace when worktreePath is empty.
 func (client Client) Agents(ctx context.Context, worktreePath string) ([]AgentSession, error) {
-	result, err := client.call(ctx, "agent", "list", "--worktree", "path:"+worktreePath, "--json")
+	arguments := []string{"agent", "list"}
+	if worktreePath != "" {
+		arguments = append(arguments, "--worktree", "path:"+worktreePath)
+	}
+	result, err := client.call(ctx, append(arguments, "--json")...)
 	if err != nil {
 		return nil, err
 	}
