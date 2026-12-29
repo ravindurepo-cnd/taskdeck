@@ -1,5 +1,5 @@
--- The steps row and branch rows at the top of the chat: a dot per step, and under a step a row
--- of dots for the places the helper jumped to from there, like branches in a git graph.
+-- The steps at the top of the chat: a row with a dot per step, and under each step a column of
+-- dots for the places the helper jumped to from there, one row further down for each.
 local M = {}
 
 --- Builds a line piece by piece, tracking byte ranges (for clicks and colours) and display
@@ -32,10 +32,10 @@ local function visible_steps(steps, step, width, label)
   return math.max(1, last - most + 1), last
 end
 
---- The rows for options {steps, step, on_place, explained (set of steps), branches ({parent,
---- places (labels), current}), width, empty_text}. Returns lines, highlights ({line from 0, first
---- byte from 0, end byte, group}) and targets ({line, first byte, last byte, target}), where a
---- target is {step = n} or {branch = n, place = n}.
+--- The rows for options {steps, step, on_place, explained (set of steps), columns ([step] =
+--- {labels, current}), width, empty_text, most_rows}. Returns lines, highlights ({line from 0,
+--- first byte from 0, end byte, group}) and targets ({line, first byte, last byte, target}), where
+--- a target is {step = n} or {column = n, place = n}. With no steps, column 0 sits at the left.
 function M.build(options)
   local result = { lines = {}, highlights = {}, targets = {} }
   local function finish(line)
@@ -48,49 +48,66 @@ function M.build(options)
       table.insert(result.targets, { line = number, first = entry.first, last = entry.last, target = entry.target })
     end
   end
+  local positions, order = {}, {}
   local steps_row = new_line()
   steps_row.add(" ")
+  local step = options.step or 0
   if (options.steps or 0) == 0 then
     steps_row.add(options.empty_text or "", "TaskdeckWalkCount")
-    finish(steps_row)
-    return result
-  end
-  local step = math.max(1, math.min(options.step or 1, options.steps))
-  local label = string.format("  %d of %d", step, options.steps)
-  local first, last = visible_steps(options.steps, step, options.width or 60, label)
-  local columns = {}
-  if first > 1 then
-    steps_row.add("…", "TaskdeckWalkLine")
-  end
-  for index = first, last do
-    columns[index] = steps_row.column
-    local dot, group = "○", "TaskdeckWalkTodo"
-    if index == step then
-      dot, group = options.on_place and "◎" or "◉", "TaskdeckWalkCurrent"
-    elseif (options.explained or {})[index] then
-      dot, group = "●", "TaskdeckWalkDone"
+    positions[0], order = 1, { 0 }
+  else
+    step = math.max(1, math.min(step, options.steps))
+    local label = string.format("  %d of %d", step, options.steps)
+    local first, last = visible_steps(options.steps, step, options.width or 60, label)
+    if first > 1 then
+      steps_row.add("…", "TaskdeckWalkLine")
     end
-    steps_row.add(dot, group, { step = index })
-    if index < last then
-      steps_row.add("─", "TaskdeckWalkLine")
+    for index = first, last do
+      positions[index] = steps_row.column
+      table.insert(order, index)
+      local dot, group = "○", "TaskdeckWalkTodo"
+      if index == step then
+        dot, group = options.on_place and "◎" or "◉", "TaskdeckWalkCurrent"
+      elseif (options.explained or {})[index] then
+        dot, group = "●", "TaskdeckWalkDone"
+      end
+      steps_row.add(dot, group, { step = index })
+      if index < last then
+        steps_row.add("─", "TaskdeckWalkLine")
+      end
     end
+    if last < options.steps then
+      steps_row.add("…", "TaskdeckWalkLine")
+    end
+    steps_row.add(label, "TaskdeckWalkCount")
   end
-  if last < options.steps then
-    steps_row.add("…", "TaskdeckWalkLine")
-  end
-  steps_row.add(label, "TaskdeckWalkCount")
   finish(steps_row)
-  for branch_number, branch in ipairs(options.branches or {}) do
+  local most_rows = options.most_rows or 6
+  local columns = options.columns or {}
+  local depth = 0
+  for _, index in ipairs(order) do
+    depth = math.max(depth, math.min(#((columns[index] or {}).labels or {}), most_rows))
+  end
+  for row_number = 1, depth do
     local row = new_line()
-    row.add(string.rep(" ", columns[branch.parent] or 1))
-    row.add("╰", "TaskdeckWalkLine")
-    for place_number in ipairs(branch.places) do
-      row.add("─", "TaskdeckWalkLine")
-      local current = branch.current == place_number
-      row.add(current and "◉" or "●", current and "TaskdeckWalkCurrent" or "TaskdeckWalkBranch",
-        { branch = branch.number or branch_number, place = place_number })
+    local label
+    for _, index in ipairs(order) do
+      local column = columns[index]
+      local labels = column and column.labels or {}
+      local skipped = math.max(0, #labels - most_rows)
+      local place = skipped + row_number
+      if labels[place] then
+        row.add(string.rep(" ", math.max(0, positions[index] - row.column)))
+        local current = column.current == place
+        row.add(current and "◉" or "●", current and "TaskdeckWalkCurrent" or "TaskdeckWalkBranch", { column = index, place = place })
+        if index == step then
+          label = labels[place]
+        end
+      end
     end
-    row.add("  " .. (branch.places[branch.current or #branch.places] or ""), "TaskdeckWalkCount")
+    if label then
+      row.add("  " .. label, "TaskdeckWalkCount")
+    end
     finish(row)
   end
   return result

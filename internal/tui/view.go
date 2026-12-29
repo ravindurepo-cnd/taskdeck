@@ -302,6 +302,31 @@ func (model Model) renderChats(task store.Task, innerWidth int) string {
 	return styleLabel.Render("Chats") + "\n" + strings.Join(lines, "\n")
 }
 
+// renderWalkthrough says how far the walkthrough of the selected chat (or the main chat) got.
+func (model Model) renderWalkthrough(ranked store.RankedTask) string {
+	if ranked.Task.Kind != store.KindCode {
+		return ""
+	}
+	chat, isChatRow := model.selectedChat()
+	if !isChatRow || model.rows[model.cursor].Ranked.Task.ID != ranked.Task.ID {
+		main, found := store.MainChat(ranked.Chats)
+		if !found {
+			return ""
+		}
+		chat = main
+	}
+	summary := model.application.WalkSummary(ranked.Task.ID, chat.ID)
+	text := "not started · w to open"
+	if summary.Saved {
+		parts := "parts"
+		if summary.Explained == 1 {
+			parts = "part"
+		}
+		text = fmt.Sprintf("%s %s explained · %s · w to open", formatCount(summary.Explained), parts, summary.Updated.Format("01/02/06"))
+	}
+	return styleLabel.Render("Walkthrough: ") + styleMuted.Render(text)
+}
+
 // renderRow is one task: selection bar, its number key (1-9), kind, title, a muted hint of
 // what is next, and the coloured reason it sits in its group.
 func (model Model) renderRow(ranked store.RankedTask, rowIndex, width, titleWidth int, selected bool) string {
@@ -418,6 +443,9 @@ func (model Model) cardSections(ranked store.RankedTask, innerWidth int, level c
 	sections := []string{headline + "\n" + why, strings.Join(details, "\n")}
 	if chats := model.renderChats(task, innerWidth); chats != "" && level < cardOneLineFields {
 		sections = append(sections, chats)
+	}
+	if walkthrough := model.renderWalkthrough(ranked); walkthrough != "" && level < cardOneLineFields {
+		sections = append(sections, walkthrough)
 	}
 	if summary := model.renderSummary(task, innerWidth); summary != "" && level < cardNoSummary {
 		sections = append(sections, summary)
@@ -701,4 +729,18 @@ func valueOrDash(value string) string {
 		return "—"
 	}
 	return value
+}
+
+// formatCount writes a count with commas between thousands (1,234).
+func formatCount(count int) string {
+	digits := strconv.Itoa(count)
+	if count < 0 {
+		return "-" + formatCount(-count)
+	}
+	var grouped []string
+	for len(digits) > 3 {
+		grouped = append([]string{digits[len(digits)-3:]}, grouped...)
+		digits = digits[:len(digits)-3]
+	}
+	return strings.Join(append([]string{digits}, grouped...), ",")
 }

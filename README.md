@@ -147,8 +147,9 @@ Orca's status bar.
 
 ## Walk through the changes
 
-Press `w` on a code task or chat (the home screen or the Orca panel). Neovim opens on that chat's
-folder with a helper beside the code. Pick what to look at:
+Press `w` on a code task or chat (the home screen or the Orca panel), or from inside a chat
+press Ctrl-b then `W` or click "⌕ Walk" in the status bar. Neovim opens on that chat's folder
+with a helper beside the code. Pick what to look at:
 
 1. What the agent changed in its last turn
 2. Everything on this ticket (since the branch started)
@@ -166,9 +167,15 @@ asking again. The helper still remembers the whole walk, so you can refer to ear
 
 At the top of the chat, a row of dots shows every part (the one you are on is highlighted,
 with "3 of 12" beside it); click a dot to go there. When the helper opens another file to
-answer you, that place becomes a dot on a new row under the part you asked from, like a branch;
-click it to go back there. The buttons above the dots do the same as the keys, and when the
-chat is hidden, "Show chat" in the code's top bar brings it back.
+answer you, that place becomes a dot right below the part you asked from; the next place from
+that part goes one row further down. Click a dot to go back there. The buttons above the dots
+do the same as the keys, and when the chat is hidden, "Show chat" in the code's top bar brings
+it back.
+
+Walkthroughs are saved. Opening one again shows what was already explained, and the helper
+carries on the same conversation; only parts whose code changed are explained again. "↻ Redo"
+(or `\r`) explains the part you are on from scratch. The home screen's card shows how many
+parts of the selected chat are explained.
 
 | Key | Does |
 | --- | --- |
@@ -176,6 +183,7 @@ chat is hidden, "Show chat" in the code's top bar brings it back.
 | `\l` | line by line on or off |
 | `\a` | ask (type, then Enter; Esc goes back to the code) |
 | `\s` | stop the helper's answer |
+| `\r` | explain this part again |
 | `\b` | back after a jump |
 | `\m` | switch between the changes and how the code works |
 | `\f` | chat beside the code or floating |

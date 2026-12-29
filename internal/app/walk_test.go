@@ -118,3 +118,33 @@ func TestWalkInfoForAFolderNoTaskKnows(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestWalkInfoNamesWhereTheWalkthroughIsSaved(t *testing.T) {
+	application := newTestApp(t)
+	passGitThrough(application)
+	task, chat, _ := chatInRepository(t, application)
+	info, err := application.WalkInfo(context.Background(), Caller{Task: *task, Chat: chat})
+	if err != nil || info.SaveFile != filepath.Join(application.Home, "walkthroughs", task.ID, "c1.json") {
+		t.Errorf("save file = %q, err = %v", info.SaveFile, err)
+	}
+	loose, _ := application.WalkCallerFor(gitRepository(t))
+	looseInfo, _ := application.WalkInfo(context.Background(), loose)
+	if !strings.HasPrefix(looseInfo.SaveFile, filepath.Join(application.Home, "walkthroughs", "folders")+"/") {
+		t.Errorf("folder save file = %q", looseInfo.SaveFile)
+	}
+}
+
+func TestWalkSummaryReadsTheSavedWalkthrough(t *testing.T) {
+	application := newTestApp(t)
+	task, _ := codeTaskWithMainChat(t, application, false, nil)
+	if summary := application.WalkSummary(task.ID, "c1"); summary.Saved {
+		t.Errorf("summary before any walkthrough = %+v", summary)
+	}
+	saveFile := filepath.Join(application.Home, "walkthroughs", task.ID, "c1.json")
+	_ = os.MkdirAll(filepath.Dir(saveFile), 0o755)
+	_ = os.WriteFile(saveFile, []byte(`{"version":1,"explained":7,"updated":"2026-12-29T10:30:00Z"}`), 0o644)
+	summary := application.WalkSummary(task.ID, "c1")
+	if !summary.Saved || summary.Explained != 7 || summary.Updated.Format("01/02/06") != "12/29/26" {
+		t.Errorf("summary = %+v", summary)
+	}
+}

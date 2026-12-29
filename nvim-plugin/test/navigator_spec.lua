@@ -16,14 +16,23 @@ return {
     local third = target_at(built, { step = 3 })
     assert(third.line == 1 and built.lines[1]:sub(third.first, third.last) == "◉", vim.inspect(third))
   end,
-  ["a branch row starts under the step it came from"] = function()
-    local built = navigator.build({ steps = 5, step = 3, on_place = true, explained = {}, width = 60,
-      branches = { { parent = 3, places = { "b.go:3", "c.go:9" }, current = 2 } } })
-    assert(built.lines[1] == " ○─○─◎─○─○  3 of 5", built.lines[1])
-    assert(built.lines[2] == "     ╰─●─◉  c.go:9", built.lines[2])
-    local second = target_at(built, { branch = 1, place = 2 })
-    assert(second.line == 2 and built.lines[2]:sub(second.first, second.last) == "◉", vim.inspect(second))
-    assert(target_at(built, { branch = 1, place = 1 }), "the first place has no target")
+  ["a place goes right below its step and the next one further down"] = function()
+    local built = navigator.build({ steps = 5, step = 5, on_place = true, explained = {}, width = 60,
+      columns = { [5] = { labels = { "b.go:3", "c.go:9" }, current = 2 } } })
+    assert(built.lines[1] == " ○─○─○─○─◎  5 of 5", built.lines[1])
+    assert(built.lines[2] == "         ●  b.go:3", built.lines[2])
+    assert(built.lines[3] == "         ◉  c.go:9", built.lines[3])
+    local second = target_at(built, { column = 5, place = 2 })
+    assert(second.line == 3 and built.lines[3]:sub(second.first, second.last) == "◉", vim.inspect(second))
+    assert(target_at(built, { column = 5, place = 1 }).line == 2, "the first place is not on the second row")
+  end,
+  ["places from different steps share rows"] = function()
+    local built = navigator.build({ steps = 5, step = 4, explained = {}, width = 60,
+      columns = { [2] = { labels = { "x.go:1" } }, [4] = { labels = { "y.go:2", "z.go:3" } } } })
+    assert(built.lines[2] == "   ●   ●  y.go:2", built.lines[2])
+    assert(built.lines[3] == "       ●  z.go:3", built.lines[3])
+    assert(#built.lines == 3, vim.inspect(built.lines))
+    assert(target_at(built, { column = 2, place = 1 }).line == 2)
   end,
   ["many steps show a window around where you are"] = function()
     local built = navigator.build({ steps = 60, step = 30, explained = {}, branches = {}, width = 30 })

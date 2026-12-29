@@ -2,6 +2,7 @@ package tui
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -262,5 +263,20 @@ func TestWOpensAWalkthroughWindow(t *testing.T) {
 	window, opened := fake.Find("tmux -L taskdeck new-")
 	if !opened || !strings.Contains(window.String(), "walk --task "+task.ID+" --chat c2") {
 		t.Errorf("commands = %v", fake.CommandLines())
+	}
+}
+
+func TestTheCardSaysHowFarTheWalkthroughGot(t *testing.T) {
+	application, _ := newTestApplication(t, false)
+	task := taskWithFourChats(t, application)
+	model := press(t, openModel(application), key("3"))
+	if !strings.Contains(plainView(model), "Walkthrough: not started") {
+		t.Errorf("card:\n%s", plainView(model))
+	}
+	saveFile := filepath.Join(application.Home, "walkthroughs", task.ID, "c2.json")
+	_ = os.MkdirAll(filepath.Dir(saveFile), 0o755)
+	_ = os.WriteFile(saveFile, []byte(`{"version":1,"explained":7,"updated":"2026-12-29T10:30:00Z"}`), 0o644)
+	if view := plainView(press(t, openModel(application), key("3"))); !strings.Contains(view, "Walkthrough: 7 parts explained") {
+		t.Errorf("card:\n%s", view)
 	}
 }

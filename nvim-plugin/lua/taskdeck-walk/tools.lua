@@ -20,27 +20,33 @@ local function full_path(walk, path)
   return (walk.root or walk.folder) .. "/" .. path
 end
 
---- Opens path at line in the walkthrough's main code window, remembering where the person was
---- so back returns there, and records the place as a dot under the step it was asked from.
+--- Opens path at line in the walkthrough's main code window. Somewhere other than the step's own
+--- code, it remembers where the person was (for back) and records the place as a dot under the
+--- step it was asked from.
 local function open_file(walk, path, line)
   if vim.fn.filereadable(path) == 0 then
     error("not readable: " .. path)
   end
   local window = walk.windows.after
-  table.insert(walk.back_stack, walk.remember_place and walk.remember_place() or {
-    buffer = vim.api.nvim_win_get_buf(window), cursor = vim.api.nvim_win_get_cursor(window) })
-  if walk.leave_diff then
-    walk.leave_diff()
+  local own = walk.is_own_place and walk.is_own_place(path, line or 1, line or 1)
+  if not own then
+    table.insert(walk.back_stack, walk.remember_place and walk.remember_place() or {
+      buffer = vim.api.nvim_win_get_buf(window), cursor = vim.api.nvim_win_get_cursor(window) })
+    if walk.leave_diff then
+      walk.leave_diff()
+    end
   end
   local buffer = vim.fn.bufadd(path)
   vim.fn.bufload(buffer)
   vim.bo[buffer].buflisted = true
-  vim.api.nvim_win_set_buf(window, buffer)
+  if vim.api.nvim_win_get_buf(window) ~= buffer then
+    vim.api.nvim_win_set_buf(window, buffer)
+  end
   local last = vim.api.nvim_buf_line_count(buffer)
   local shown_line = math.max(1, math.min(line or 1, last))
   vim.api.nvim_win_set_cursor(window, { shown_line, 0 })
   vim.api.nvim_win_call(window, function() vim.cmd("normal! zz") end)
-  if walk.record_place then
+  if walk.record_place and not own then
     walk.record_place(path, shown_line, shown_line)
   end
   return buffer, window

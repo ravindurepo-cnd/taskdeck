@@ -5,8 +5,8 @@ local navigator = require("taskdeck-walk.navigator")
 
 local M = {}
 
-M.keys_footer = "Keys: Tab next · Shift-Tab previous · \\l line by line · \\a ask · \\s stop · \\b back · " ..
-  "\\m diff or normal · \\f float or side · \\h hide chat · \\q close"
+M.keys_footer = "Keys: Tab next · Shift-Tab previous · \\l line by line · \\a ask · \\s stop · \\r redo · " ..
+  "\\b back · \\m diff or normal · \\f float or side · \\h hide chat · \\q close"
 
 --- The input's top line: what Enter and Esc do there.
 M.input_hint = " ⏎ send · Esc back to the code"
@@ -66,7 +66,16 @@ function M.create(walk)
   vim.keymap.set("n", "<LeftRelease>", choose_dot, { buffer = steps })
   vim.keymap.set("n", "<CR>", choose_dot, { buffer = steps })
   walk.chat = { navigator = steps, conversation = conversation, input = input, windows = {}, cards = {}, current = nil,
-    keys_shown = false, navigator_targets = {} }
+    keys_card = nil, navigator_targets = {} }
+end
+
+--- Puts saved cards back: their messages, and the explanations already given (done), so those
+--- are not asked for again.
+function M.restore_cards(walk, saved_cards)
+  for key, saved in pairs(saved_cards or {}) do
+    local done = type(saved.done) == "table" and saved.done or {}
+    walk.chat.cards[key] = { title = saved.title or "", messages = saved.messages or {}, asked = vim.deepcopy(done), done = done }
+  end
 end
 
 --- The card for key (made when new, titled title when given): one part of the code's
@@ -74,7 +83,7 @@ end
 function M.card(walk, key, title)
   local card = walk.chat.cards[key]
   if not card then
-    card = { title = "", messages = {}, asked = {} }
+    card = { title = "", messages = {}, asked = {}, done = {} }
     walk.chat.cards[key] = card
   end
   if title then
@@ -86,10 +95,7 @@ end
 --- Shows key's card in the chat, and only it. The first card shown also lists the keys.
 function M.show_card(walk, key, title)
   local card = M.card(walk, key, title)
-  if not walk.chat.keys_shown then
-    walk.chat.keys_shown = true
-    table.insert(card.messages, 1, { who = "note", text = M.keys_footer })
-  end
+  walk.chat.keys_card = walk.chat.keys_card or key
   walk.chat.current = key
   M.render(walk)
   return card
@@ -117,7 +123,7 @@ function M.button_bar(walk)
   local mode = walk.mode == "normal" and "Diff·[Normal]" or "[Diff]·Normal"
   local place = walk.layout == "float" and "Side" or "Float"
   return table.concat({ M.button(1, "‹ Prev"), M.button(2, "Next ›"), "%<" .. M.button(4, mode), M.button(6, "Lines", walk.line_mode),
-    M.button(7, "Back"), M.button(8, "■ Stop"), M.button(3, place), M.button(5, "Hide") }, " ")
+    M.button(8, "■ Stop"), M.button(10, "↻ Redo"), M.button(3, place), M.button(5, "Hide") }, " ")
 end
 
 --- Sets the chat windows' look.
@@ -271,6 +277,10 @@ function M.render(walk)
   end
   if card and card.title ~= "" then
     push("── " .. card.title, "TaskdeckWalkTitle")
+    push("")
+  end
+  if card and walk.chat.current == walk.chat.keys_card then
+    push("· " .. M.keys_footer, "TaskdeckWalkNote")
     push("")
   end
   for _, message in ipairs(card and card.messages or {}) do

@@ -57,6 +57,34 @@ function M.sections(root, from)
   return sections.from_diff(diff_text, M.merge_distance)
 end
 
+--- A key for a part of the code made from its path and lines: the same code gets the same key,
+--- so its saved explanation is used again, and changed code gets a new one.
+function M.lines_key(prefix, path, lines)
+  return prefix .. vim.fn.sha256(path .. "\0" .. table.concat(lines, "\n")):sub(1, 16)
+end
+
+--- Lines first to last of a list.
+local function slice(lines, first, last)
+  local part = {}
+  for index = first, last do
+    table.insert(part, lines[index] or "")
+  end
+  return part
+end
+
+--- Gives each section a key from its old and new lines (section.key).
+function M.add_section_keys(root, from, found)
+  local before_files, after_files = {}, {}
+  for _, section in ipairs(found) do
+    before_files[section.path] = before_files[section.path] or M.before_lines(root, from, section.path)
+    local full = root .. "/" .. section.path
+    after_files[section.path] = after_files[section.path] or (vim.fn.filereadable(full) == 1 and vim.fn.readfile(full) or {})
+    local old = slice(before_files[section.path], section.old_start, section.old_start + section.old_count - 1)
+    local new = slice(after_files[section.path], section.new_start, section.new_start + section.new_count - 1)
+    section.key = M.lines_key("section:", section.path, vim.list_extend(vim.list_extend(old, { "\0" }), new))
+  end
+end
+
 --- The file's lines at commit `from`; empty when it did not exist there.
 function M.before_lines(root, from, path)
   local output = M.git(root, { "show", from .. ":" .. path })

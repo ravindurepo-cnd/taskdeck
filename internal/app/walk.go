@@ -2,11 +2,15 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"taskdeck/internal/orca"
 	"taskdeck/internal/store"
@@ -26,6 +30,14 @@ type WalkInfo struct {
 	LastTurnFrom  string `json:"lastTurnFrom"`
 	CommitFrom    string `json:"commitFrom"`
 	TurnSnapshots int    `json:"turnSnapshots"`
+	SaveFile      string `json:"saveFile"`
+}
+
+// WalkSummary is how far a chat's saved walkthrough got, for the home screen.
+type WalkSummary struct {
+	Saved     bool
+	Explained int
+	Updated   time.Time
 }
 
 // WalkLaunch is how to start Neovim on a walkthrough: in Directory, running Command, with
@@ -44,7 +56,7 @@ const noDebugBridge = "lua package.preload['claude-dap'] = function() return { s
 func (app *App) WalkInfo(ctx context.Context, caller Caller) (WalkInfo, error) {
 	folder := valueOr(caller.Chat.Directory, caller.Task.WorkDir())
 	info := WalkInfo{TaskID: caller.Task.ID, ChatID: caller.Chat.ID, Title: caller.Task.Title, Folder: folder,
-		TurnSnapshots: len(caller.Chat.Snapshots)}
+		TurnSnapshots: len(caller.Chat.Snapshots), SaveFile: app.walkSaveFile(caller.Task.ID, caller.Chat.ID, folder)}
 	head, err := app.gitIn(ctx, folder, nil, "rev-parse", "HEAD")
 	if err != nil {
 		return info, err
@@ -67,6 +79,33 @@ func (app *App) WalkInfo(ctx context.Context, caller Caller) (WalkInfo, error) {
 		}
 	}
 	return info, nil
+}
+
+// walkSaveFile is where a walkthrough is saved: under the task and chat, or for a folder no task
+// knows, under a name made from the folder.
+func (app *App) walkSaveFile(taskID, chatID, folder string) string {
+	if taskID != "" {
+		return filepath.Join(app.Home, "walkthroughs", taskID, valueOr(chatID, "main")+".json")
+	}
+	sum := sha256.Sum256([]byte(folder))
+	return filepath.Join(app.Home, "walkthroughs", "folders", hex.EncodeToString(sum[:8])+".json")
+}
+
+// WalkSummary reads how far the saved walkthrough of a chat got.
+func (app *App) WalkSummary(taskID, chatID string) WalkSummary {
+	data, err := os.ReadFile(app.walkSaveFile(taskID, chatID, ""))
+	if err != nil {
+		return WalkSummary{}
+	}
+	var saved struct {
+		Explained int    `json:"explained"`
+		Updated   string `json:"updated"`
+	}
+	if json.Unmarshal(data, &saved) != nil {
+		return WalkSummary{}
+	}
+	updated, _ := time.Parse(time.RFC3339, saved.Updated)
+	return WalkSummary{Saved: true, Explained: saved.Explained, Updated: updated.Local()}
 }
 
 // WalkCallerFor is the chat a walkthrough started in folder is for: the chat taskdeck knows

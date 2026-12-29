@@ -288,9 +288,12 @@ func runBar(application *app.App, arguments []string) int {
 	if len(arguments) == 0 {
 		return failUsage("bar needs an action")
 	}
-	action, taskID := arguments[0], ""
+	action, taskID, chatID := arguments[0], "", ""
 	if len(arguments) > 1 {
 		taskID = arguments[1]
+	}
+	if len(arguments) > 2 {
+		chatID = arguments[2]
 	}
 	if action != "home" && action != "ask" && taskID == "" {
 		report("Open a task first: " + action + " works on the task you are in")
@@ -309,6 +312,8 @@ func runBar(application *app.App, arguments []string) int {
 		message, err = parkFromBar(ctx, application, taskID)
 	case "done":
 		message, err = finishFromBar(ctx, application, taskID)
+	case "walk":
+		message, err = application.OpenWalk(ctx, taskID, chatID)
 	default:
 		return failUsage("unknown bar action " + action)
 	}

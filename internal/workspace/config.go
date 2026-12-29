@@ -43,6 +43,7 @@ func renderConfig(input configInput) string {
 	barCommand := func(action string) string {
 		return fmt.Sprintf(`run-shell -b "%s bar %s '#{@taskdeck_id}'"`, quotedExecutable, action)
 	}
+	walkCommand := fmt.Sprintf(`run-shell -b "%s bar walk '#{@taskdeck_id}' '#{@taskdeck_chat}'"`, quotedExecutable)
 	doneCommand := fmt.Sprintf(`confirm-before -p "Done: archive this task and close its chat? (y/n)" { %s }`,
 		barCommand("done"))
 	mouse := "off"
@@ -86,6 +87,7 @@ func renderConfig(input configInput) string {
 		`bind-key h run-shell -b "` + quotedExecutable + ` bar home"`,
 		`bind-key a run-shell -b "` + quotedExecutable + ` bar ask"`,
 		"bind-key P " + barCommand("park"),
+		"bind-key W " + walkCommand,
 		"bind-key D " + doneCommand,
 	}
 	if input.mouse {
@@ -93,6 +95,7 @@ func renderConfig(input configInput) string {
 			"bind-key -n MouseDown1Status {",
 			`  if-shell -F "#{==:#{mouse_status_range},home}" { run-shell -b "`+quotedExecutable+` bar home" }`,
 			`  if-shell -F "#{==:#{mouse_status_range},park}" { `+barCommand("park")+` }`,
+			`  if-shell -F "#{==:#{mouse_status_range},walk}" { `+walkCommand+` }`,
 			`  if-shell -F "#{==:#{mouse_status_range},done}" { `+doneCommand+` }`,
 			"}",
 		)
@@ -107,9 +110,11 @@ func statusLeft() string {
 		"#{?@taskdeck_id,#[fg=" + barTitle + "]#W#[fg=" + barDim + "] · #{@taskdeck_kind},#[fg=" + barTitle + "]taskdeck}"
 }
 
-// statusRight is "⏸ Park  ✓ Done │ 2 need you"; Park and Done only show in task windows.
+// statusRight is "⌕ Walk  ⏸ Park  ✓ Done │ 2 need you"; Walk, Park and Done only show in task
+// windows.
 func statusRight() string {
 	return "#{?@taskdeck_id," +
+		"#[range=user|walk]#[fg=" + barTitle + "] ⌕ Walk #[norange] " +
 		"#[range=user|park]#[fg=" + barPark + "] ⏸ Park #[norange] " +
 		"#[range=user|done]#[fg=" + barDone + "] ✓ Done #[norange]" +
 		"#[fg=" + barDim + "] │ ,}" +

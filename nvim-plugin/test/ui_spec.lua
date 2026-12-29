@@ -57,7 +57,8 @@ local function open(mode, options)
   walk.settings_path = options.settings_path or vim.fn.tempname()
   walk.open(mode, {
     info = { taskId = "t1", chatId = "c1", title = "Track 860", folder = folder, head = git(folder, "rev-parse", "HEAD"),
-      commitFrom = git(folder, "rev-parse", "HEAD"), ticketFrom = "", lastTurnFrom = options.last_turn_from or "", turnSnapshots = 0 },
+      commitFrom = git(folder, "rev-parse", "HEAD"), ticketFrom = "", lastTurnFrom = options.last_turn_from or "", turnSnapshots = 0,
+      saveFile = options.save_file or vim.fn.tempname() },
     helper = { claude = _G.test_folder .. "/fake-claude.sh", taskdeck = "taskdeck", work_folder = vim.fn.tempname() },
   })
   return folder, log
@@ -124,7 +125,110 @@ local function overlaps(first, second)
   return first_position[2] < second_right and second_position[2] < first_right and first_position[1] < second_bottom and second_position[1] < first_bottom
 end
 
+--- The lines of the steps at the top of the chat.
+local function navigator_lines()
+  return vim.api.nvim_buf_get_lines(state.current.chat.navigator, 0, -1, false)
+end
+
+local function count_text(text, wanted)
+  local _, found = text:gsub(vim.pesc(wanted), "")
+  return found
+end
+
 return {
+  ["pointing at the step's own lines makes no new row"] = function()
+    vim.env.FAKE_CLAUDE_DELAY = "2"
+    local folder = open("commit")
+    vim.env.FAKE_CLAUDE_DELAY = nil
+    tools.call(vim.json.encode({ tool = "walk_show", arguments = { side = "file", path = folder .. "/a.go", start_line = 2, end_line = 3 } }))
+    local lines, before = navigator_lines(), state.current.windows.before
+    local before_shown = before ~= nil and vim.api.nvim_win_is_valid(before)
+    close_all()
+    assert(#lines == 1, vim.inspect(lines))
+    assert(before_shown, "the diff was left for the step's own lines")
+  end,
+  ["a second jump from a step goes one row further down"] = function()
+    vim.env.FAKE_CLAUDE_DELAY = "2"
+    local folder = open("commit")
+    vim.env.FAKE_CLAUDE_DELAY = nil
+    tools.call(vim.json.encode({ tool = "walk_goto", arguments = { path = folder .. "/b.go", line = 3 } }))
+    tools.call(vim.json.encode({ tool = "walk_goto", arguments = { path = folder .. "/c.go", line = 1 } }))
+    local lines = navigator_lines()
+    close_all()
+    assert(#lines == 3 and lines[2] == " ●  b.go:3" and lines[3] == " ◉  c.go:1", vim.inspect(lines))
+  end,
+  ["reopening shows the saved explanations without asking again"] = function()
+    local save_file = vim.fn.tempname()
+    local folder, first_log = open("commit", { save_file = save_file })
+    wait_for_answers(first_log, 1)
+    close_all()
+    local _, second_log = open("commit", { folder = folder, save_file = save_file })
+    vim.wait(700)
+    local messages, text = sent_messages(second_log), conversation_text()
+    close_all()
+    assert(#messages == 0, vim.inspect(messages))
+    assert(count_answers(text) == 1 and count_text(text, "Keys:") == 1, text)
+  end,
+  ["a part whose code changed is explained again"] = function()
+    local save_file = vim.fn.tempname()
+    local folder, first_log = open("commit", { save_file = save_file })
+    wait_for_answers(first_log, 1)
+    close_all()
+    local lines = vim.fn.readfile(folder .. "/a.go")
+    lines[2] = "changed again 2"
+    vim.fn.writefile(lines, folder .. "/a.go")
+    local _, second_log = open("commit", { folder = folder, save_file = save_file })
+    local asked = wait_for_answers(second_log, 1)
+    local messages = sent_messages(second_log)
+    close_all()
+    assert(asked and messages[1]:find("Section 1 of 3", 1, true), vim.inspect(messages))
+  end,
+  ["the helper continues its conversation when reopened"] = function()
+    local save_file, arguments_log = vim.fn.tempname(), vim.fn.tempname()
+    vim.env.FAKE_CLAUDE_ARGS_LOG = arguments_log
+    local folder, first_log = open("commit", { save_file = save_file })
+    wait_for_answers(first_log, 1)
+    close_all()
+    open("commit", { folder = folder, save_file = save_file })
+    vim.wait(3000, function() return #helper_starts(arguments_log) == 2 end)
+    local starts = helper_starts(arguments_log)
+    vim.env.FAKE_CLAUDE_ARGS_LOG = nil
+    close_all()
+    assert(#starts == 2 and starts[2]:find("--resume", 1, true), vim.inspect(starts))
+  end,
+  ["reopening a code tour shows its stops and explanations"] = function()
+    local save_file = vim.fn.tempname()
+    vim.env.FAKE_CLAUDE_TOUR = "1"
+    local folder, first_log = open("flow", { save_file = save_file })
+    walk.ask_question("how does it work?")
+    wait_for_answers(first_log, 2)
+    vim.env.FAKE_CLAUDE_TOUR = nil
+    local toured = state.current.stops and state.current.stops[1] and state.current.stops[1].title
+    close_all()
+    local _, second_log = open("flow", { folder = folder, save_file = save_file })
+    vim.wait(700)
+    local stops, messages, text = state.current.stops, sent_messages(second_log), conversation_text()
+    close_all()
+    assert(toured == "start", tostring(toured))
+    assert(stops and stops[1] and stops[1].title == "start", vim.inspect(stops))
+    assert(#messages == 0 and count_answers(text) == 1, vim.inspect(messages) .. "\n" .. text)
+  end,
+  ["redo explains the part again"] = function()
+    local _, log = open("commit")
+    wait_for_answers(log, 1)
+    walk.redo()
+    local asked = wait_for_answers(log, 2)
+    local messages, text = sent_messages(log), conversation_text()
+    close_all()
+    assert(asked and messages[2]:find("Section 1 of 3", 1, true), vim.inspect(messages))
+    assert(count_answers(text) == 1, text)
+  end,
+  ["the button bar has redo"] = function()
+    open("commit")
+    local bar = vim.wo[state.current.chat.windows.navigator].winbar
+    close_all()
+    assert(bar:find("Redo", 1, true), bar)
+  end,
   ["a place the helper jumps to becomes a dot you can go back to"] = function()
     vim.env.FAKE_CLAUDE_DELAY = "2"
     local folder = open("commit")
@@ -132,7 +236,7 @@ return {
     tools.call(vim.json.encode({ tool = "walk_goto", arguments = { path = folder .. "/b.go", line = 3 } }))
     local navigator_text = table.concat(vim.api.nvim_buf_get_lines(state.current.chat.navigator, 0, -1, false), "\n")
     walk.next()
-    local place = navigator_entry({ branch = 1, place = 1 })
+    local place = navigator_entry({ column = 1, place = 1 })
     walk.navigator_click(place.line, place.first)
     local file, line = shown_file(), vim.api.nvim_win_get_cursor(state.current.windows.after)[1]
     local step = navigator_entry({ step = 1 })
@@ -140,7 +244,7 @@ return {
     local back_file, index = shown_file(), state.current.index
     local before_shown = state.current.windows.before and vim.api.nvim_win_is_valid(state.current.windows.before)
     close_all()
-    assert(navigator_text:find("╰─◉  b.go:3", 1, true), navigator_text)
+    assert(navigator_text:find("\n ◉  b.go:3", 1, true), navigator_text)
     assert(file == "b.go" and line == 3, file .. ":" .. line)
     assert(back_file == "a.go" and index == 1 and before_shown, back_file .. " " .. index)
   end,
@@ -201,7 +305,7 @@ return {
     open("commit")
     local bar = vim.wo[state.current.chat.windows.navigator].winbar
     close_all()
-    for _, label in ipairs({ "Prev", "Next", "Normal", "Lines", "Back", "Stop", "Float", "Hide" }) do
+    for _, label in ipairs({ "Prev", "Next", "Normal", "Lines", "Stop", "Redo", "Float", "Hide" }) do
       assert(bar:find(label, 1, true), label .. " is missing: " .. bar)
     end
   end,

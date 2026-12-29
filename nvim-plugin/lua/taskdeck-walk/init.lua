@@ -4,6 +4,7 @@ local diff = require("taskdeck-walk.diff")
 local helper = require("taskdeck-walk.helper")
 local layout = require("taskdeck-walk.layout")
 local state = require("taskdeck-walk.state")
+local saved = require("taskdeck-walk.saved")
 local tools = require("taskdeck-walk.tools")
 local tour = require("taskdeck-walk.tour")
 
@@ -263,7 +264,7 @@ local function show_section(walk, quiet)
   vim.wo[walk.windows.before].winbar = " before"
   local title = string.format("Section %d of %d · %s", walk.index, #walk.sections, section.path)
   set_code_bar(walk, title)
-  layout.show_card(walk, "section:" .. walk.index, title)
+  layout.show_card(walk, section.key, title)
   if quiet then
     return
   end
@@ -300,7 +301,7 @@ local function show_stop(walk, quiet)
   local title = string.format("Stop %d of %d · %s · %s", walk.stop_index, #walk.stops, stop.title,
     vim.fn.fnamemodify(vim.api.nvim_buf_get_name(buffer), ":~:."))
   set_code_bar(walk, title)
-  layout.show_card(walk, "tour:" .. walk.tour_number .. ":stop:" .. walk.stop_index, title)
+  layout.show_card(walk, stop.key, title)
   if quiet then
     return
   end
@@ -311,94 +312,115 @@ local function show_stop(walk, quiet)
   end
 end
 
---- Records a place the helper opened while answering, as a dot in a branch row under the step
---- the answer belongs to. Opening a file and then pointing at lines there is one place.
+--- Saves the walkthrough so it can be opened again where it was.
+local function save_walk(walk)
+  saved.write(walk.save_file, walk)
+end
+
+--- Whether path lines first-last are the step's own code (key names the step): pointing there
+--- explains the step, it is not a jump somewhere else.
+local function is_own_place(walk, key, path, first, last)
+  local step = walk.step_places[key]
+  if not step or vim.fn.resolve(step.path) ~= vim.fn.resolve(path) then
+    return false
+  end
+  return first <= step.last + 5 and last >= step.first - 5
+end
+
+--- Records a place the helper opened while answering, as a dot under the step the answer belongs
+--- to, one row further down each time. Opening a file and then pointing at lines there is one
+--- place.
 local function record_place(walk, path, first, last, note)
   local turn = walk.running
-  if not turn then
+  if not turn or is_own_place(walk, turn.card, path, first, last) then
     return
   end
-  local branch = turn.branch and walk.branches[turn.branch]
-  if not branch then
-    table.insert(walk.branches, { parent = turn.card, places = {} })
-    turn.branch = #walk.branches
-    branch = walk.branches[turn.branch]
-  end
-  local newest = branch.places[#branch.places]
-  local same_place = newest and newest.path == path and (newest.note == nil or (first <= newest.last + 2 and last >= newest.first - 2))
-  if same_place then
+  local places = walk.places[turn.card] or {}
+  walk.places[turn.card] = places
+  local newest = turn.place_index and places[turn.place_index]
+  if newest and newest.path == path and (newest.note == nil or (first <= newest.last + 2 and last >= newest.first - 2)) then
     newest.first, newest.last, newest.note = first, last, note or newest.note
   else
-    table.insert(branch.places, { path = path, first = first, last = last, note = note })
+    table.insert(places, { path = path, first = first, last = last, note = note })
+    turn.place_index = #places
   end
-  walk.position = { branch = turn.branch, place = #branch.places }
+  walk.position = { card = turn.card, place = turn.place_index }
+  save_walk(walk)
   layout.render_navigator(walk)
+end
+
+--- The steps of the current mode by number, keyed by their cards; 0 is the code tour's start.
+local function step_keys(walk)
+  local keys = {}
+  if walk.mode == "diff" and walk.sections then
+    for index, section in ipairs(walk.sections) do
+      keys[index] = section.key
+    end
+  elseif walk.stops and #walk.stops > 0 then
+    for index, stop in ipairs(walk.stops) do
+      keys[index] = stop.key
+    end
+  else
+    keys[0] = "tour:start"
+  end
+  return keys
 end
 
 --- Shows a place the helper opened earlier: its lines and note in the code window, and the card
 --- of the step the question was asked from.
-local function show_place(walk, branch_number, place_number)
-  local branch = walk.branches[branch_number]
-  local place = branch and branch.places[place_number]
+local function show_place(walk, key, place_number)
+  local place = (walk.places[key] or {})[place_number]
   if not place then
     return
   end
-  local parent_step = tonumber(branch.parent:match(":(%d+)$"))
-  if parent_step and branch.parent:match("^section:") then
-    walk.index = parent_step
-  elseif parent_step then
-    walk.stop_index = parent_step
+  for index, step_key in pairs(step_keys(walk)) do
+    if step_key == key and index > 0 then
+      if walk.mode == "diff" then walk.index = index else walk.stop_index = index end
+    end
   end
   walk.leave_diff()
   local buffer = show_file(walk, place.path)
   clear_marks()
   tools.highlight(buffer, walk.windows.after, place.first, place.last, place.note)
-  walk.position = { branch = branch_number, place = place_number }
-  local card = layout.card(walk, branch.parent)
+  walk.position = { card = key, place = place_number }
+  local card = layout.card(walk, key)
   set_code_bar(walk, card.title .. " → " .. vim.fn.fnamemodify(place.path, ":t") .. ":" .. place.first)
-  layout.show_card(walk, branch.parent)
+  layout.show_card(walk, key)
 end
 
---- What the steps row shows: the current mode's steps, which have an explanation, where the
---- person is, and the branch rows of places reached from those steps.
+--- What the steps show: the current mode's steps, which have an explanation, where the person
+--- is, and under each step the places reached from it.
 local function navigator_options(walk)
-  local options = { explained = {}, branches = {}, on_place = walk.position ~= nil }
-  local prefix
+  local options = { explained = {}, columns = {}, on_place = walk.position ~= nil, most_rows = layout.most_branch_rows }
   if walk.mode == "diff" and walk.sections then
-    options.steps, options.step, prefix = #walk.sections, walk.index, "section:"
+    options.steps, options.step = #walk.sections, walk.index
   elseif walk.stops and #walk.stops > 0 then
-    options.steps, options.step, prefix = #walk.stops, walk.stop_index, "tour:" .. walk.tour_number .. ":stop:"
+    options.steps, options.step = #walk.stops, walk.stop_index
   else
-    options.steps, options.empty_text, prefix = 0, "Ask what to walk through", "tour:start"
+    options.steps, options.empty_text = 0, "Ask what to walk through"
   end
-  for index = 1, options.steps do
-    local card = walk.chat.cards[prefix .. index]
-    for _, message in ipairs(card and card.messages or {}) do
+  for index, key in pairs(step_keys(walk)) do
+    for _, message in ipairs((walk.chat.cards[key] or {}).messages or {}) do
       options.explained[index] = options.explained[index] or message.who == "helper"
     end
-  end
-  local shown = {}
-  for number, branch in ipairs(walk.branches) do
-    local parent = branch.parent:sub(1, #prefix) == prefix and tonumber(branch.parent:sub(#prefix + 1)) or nil
-    if parent or branch.parent == prefix then
+    local places = walk.places[key]
+    if places and #places > 0 then
       local labels = {}
-      for _, place in ipairs(branch.places) do
+      for _, place in ipairs(places) do
         table.insert(labels, vim.fn.fnamemodify(place.path, ":t") .. ":" .. place.first)
       end
-      local current = walk.position and walk.position.branch == number and walk.position.place or nil
-      table.insert(shown, { number = number, parent = parent, places = labels, current = current })
+      local current = walk.position and walk.position.card == key and walk.position.place or nil
+      options.columns[index] = { labels = labels, current = current }
     end
-  end
-  for index = math.max(1, #shown - layout.most_branch_rows + 1), #shown do
-    table.insert(options.branches, shown[index])
   end
   return options
 end
 
---- Goes where a dot in the steps leads: a step ({step = n}) or a place ({branch = n, place = n}).
+--- Goes where a dot in the steps leads: a step ({step = n}) or a place under one ({column = n,
+--- place = n}).
 local function go_to(walk, target)
-  if target.branch then
-    show_place(walk, target.branch, target.place)
+  if target.column then
+    show_place(walk, step_keys(walk)[target.column], target.place)
     return
   end
   walk.line = 1
@@ -411,9 +433,15 @@ local function go_to(walk, target)
   end
 end
 
---- Starts normal mode on a tour's stops; each tour's stops get cards of their own.
+--- Starts normal mode on a tour's stops; each stop's card is keyed by its code, so a stop seen
+--- before keeps its explanation.
 local function enter_normal(walk, stops)
-  walk.tour_number = walk.tour_number + 1
+  for _, stop in ipairs(stops) do
+    local full = stop.path:sub(1, 1) == "/" and stop.path or (walk.root .. "/" .. stop.path)
+    local lines = vim.fn.filereadable(full) == 1 and vim.fn.readfile(full) or {}
+    stop.key = diff.lines_key("stop:", stop.path, vim.list_slice(lines, stop.start_line, stop.end_line))
+    walk.step_places[stop.key] = { path = full, first = stop.start_line, last = stop.end_line }
+  end
   walk.mode, walk.stops, walk.stop_index, walk.line, walk.line_mode = "normal", stops, 1, 1, false
   show_stop(walk)
 end
@@ -440,8 +468,11 @@ local function finish_tour(walk, text)
   end
   local planned = #checked > 0
   enter_normal(walk, planned and checked or { walk.tour_fallback })
-  layout.add(walk, "note", planned and string.format("A tour of %d stops.", #checked) or
-    "Could not plan a tour; showing this place. Ask what to walk through.")
+  if planned then
+    notify(string.format("A tour of %d stops.", #checked))
+  else
+    layout.add(walk, "note", "Could not plan a tour; showing this place. Ask what to walk through.")
+  end
 end
 
 --- Asks the helper for a tour; its answer is read as stops instead of shown.
@@ -454,6 +485,9 @@ end
 
 local function on_text(walk, delta)
   local turn = walk.running
+  if turn and turn.discard then
+    return
+  end
   if turn and turn.kind == "tour" then
     walk.tour_text = walk.tour_text .. delta
     return
@@ -469,6 +503,10 @@ local function on_done(walk, result)
   local card = turn and turn.card
   walk.running = nil
   layout.set_status(walk, nil, card)
+  if turn and turn.discard then
+    pump(walk)
+    return
+  end
   if turn and turn.stopped then
     layout.add(walk, "note", "stopped", card)
     layout.finish(walk, card)
@@ -485,6 +523,10 @@ local function on_done(walk, result)
   else
     layout.finish(walk, card)
   end
+  if turn and turn.kind == "section" and not failed then
+    layout.card(walk, card).done[turn.text] = true
+  end
+  save_walk(walk)
   pump(walk)
 end
 
@@ -496,8 +538,12 @@ local function on_failed(walk, message)
     forget_asked(walk, waiting)
   end
   walk.running, walk.queue, walk.helper_failed = nil, {}, true
+  if walk.session_started and not walk.init_seen then
+    walk.session_started, walk.session_id = false, new_session_id()
+  end
   layout.set_status(walk, nil, turn and turn.card)
   layout.add(walk, "note", message)
+  save_walk(walk)
   if turn and turn.kind == "tour" then
     finish_tour(walk, "")
   end
@@ -518,18 +564,18 @@ local function start_helper(walk)
     resume = walk.session_started,
     work_folder = walk.work_folder,
   }, walk.options.helper or {})
-  walk.helper_failed, walk.running, walk.queue = false, nil, {}
+  walk.helper_failed, walk.running, walk.queue, walk.init_seen = false, nil, {}, false
   walk.helper = helper.start(options, {
     text = function(delta) if state.current == walk then on_text(walk, delta) end end,
     tool = function(name)
       if state.current == walk and (name == "Grep" or name == "Glob") then
-        layout.add(walk, "note", "searching…", walk.running and walk.running.card)
+        layout.set_status(walk, "searching…", walk.running and walk.running.card)
       end
     end,
     done = function(result) if state.current == walk then on_done(walk, result) end end,
     session = function(id)
       if state.current == walk then
-        walk.session_started = true
+        walk.session_started, walk.init_seen = true, true
         walk.session_id = (id and id ~= "") and id or walk.session_id
       end
     end,
@@ -640,6 +686,28 @@ function M.toggle_hidden()
   save_settings(walk)
 end
 
+--- Explains the shown part again from scratch: its card and the places reached from it are
+--- cleared, and an answer still being written for it is dropped.
+function M.redo()
+  local walk = state.current
+  if not walk then return end
+  local key = walk.chat.current
+  if not key or key == "tour:start" then
+    notify("Nothing to explain again here.")
+    return
+  end
+  local card = layout.card(walk, key)
+  card.messages, card.asked, card.done, card.status = {}, {}, {}, nil
+  walk.places[key] = nil
+  walk.queue = vim.tbl_filter(function(turn) return turn.card ~= key end, walk.queue)
+  if walk.running and walk.running.card == key and walk.helper and walk.helper.alive() then
+    walk.running.discard = true
+    walk.helper.interrupt()
+  end
+  if walk.mode == "diff" and walk.sections then show_section(walk) else show_stop(walk) end
+  save_walk(walk)
+end
+
 --- Stops the helper's answer where it is; the conversation carries on.
 function M.stop_answer()
   local walk = state.current
@@ -717,6 +785,7 @@ function M.ask_question(text)
     return
   end
   layout.add(walk, "you", text)
+  save_walk(walk)
   if walk.mode == "normal" and (not walk.stops or #walk.stops == 0) then
     request_tour(walk, text, nil)
     return
@@ -740,6 +809,7 @@ local walk_keys = {
   ["\\a"] = M.ask,
   ["\\b"] = M.back,
   ["\\s"] = M.stop_answer,
+  ["\\r"] = M.redo,
   ["\\m"] = M.toggle_mode,
   ["\\f"] = M.toggle_float,
   ["\\h"] = M.toggle_hidden,
@@ -786,6 +856,7 @@ local function start_view(walk, mode)
   walk.windows = { after = vim.api.nvim_get_current_win() }
   walk.buffers = {}
   layout.create(walk)
+  layout.restore_cards(walk, walk.saved_cards)
   state.current = walk
   walk.remember_place = function()
     return { mode = walk.mode, index = walk.index, stop_index = walk.stop_index }
@@ -798,6 +869,7 @@ local function start_view(walk, mode)
     walk.windows.before = nil
   end
   walk.navigator_options = function() return navigator_options(walk) end
+  walk.is_own_place = function(path, first, last) return is_own_place(walk, walk.chat.current, path, first, last) end
   walk.record_place = function(path, first, last, note) record_place(walk, path, first, last, note) end
   walk.navigate_at = M.navigator_click
   if mode == "diff" then
@@ -860,11 +932,26 @@ function M.open(mode, options)
   walk_counter = walk_counter + 1
   local root = diff.root(info.folder)
   local walk = { id = walk_counter, info = info, folder = root, root = root, back_stack = {},
-    options = options, session_id = new_session_id(), queue = {}, tour_text = "", tour_number = 0, branches = {}, range_mode = mode,
+    options = options, session_id = new_session_id(), queue = {}, tour_text = "", places = {}, step_places = {}, range_mode = mode,
     launched_alone = vim.env.TASKDECK_WALK_LAUNCHED == "1" }
-  walk.work_folder = vim.fn.stdpath("state") .. "/taskdeck-walk/" .. walk.session_id
+  walk.save_file = info.saveFile or (vim.fn.stdpath("state") .. "/taskdeck-walk/saved/" .. vim.fn.sha256(root):sub(1, 16) .. ".json")
+  local saved_walk = saved.read(walk.save_file)
+  if saved_walk then
+    walk.session_id, walk.session_started = saved_walk.session_id or walk.session_id, saved_walk.session_started == true
+    walk.work_folder, walk.places, walk.saved_cards = saved_walk.work_folder, saved_walk.places or {}, saved_walk.cards
+    walk.saved_tour = saved_walk.tour
+  end
+  walk.work_folder = walk.work_folder or (vim.fn.stdpath("state") .. "/taskdeck-walk/" .. walk.session_id)
   if mode == "flow" then
     start_view(walk, "normal")
+    local stops = tour.validate(walk.saved_tour or {}, function(path)
+      return vim.fn.filereadable(path:sub(1, 1) == "/" and path or (walk.root .. "/" .. path)) == 1
+    end, function(path)
+      return #vim.fn.readfile(path:sub(1, 1) == "/" and path or (walk.root .. "/" .. path))
+    end)
+    if #stops > 0 then
+      enter_normal(walk, stops)
+    end
     return
   end
   local from = info[range_starts[mode]]
@@ -884,6 +971,13 @@ function M.open(mode, options)
     pick(options)
     return
   end
+  diff.add_section_keys(walk.root, from, found)
+  for _, section in ipairs(found) do
+    if section.kind ~= "deleted" then
+      walk.step_places[section.key] = { path = walk.root .. "/" .. section.path, first = section.new_start,
+        last = section.new_start + math.max(section.new_count, 1) - 1 }
+    end
+  end
   walk.from, walk.sections = from, found
   start_view(walk, "diff")
 end
@@ -892,6 +986,9 @@ end
 --- tab. Files are left as they are. When taskdeck opened Neovim only for this, Neovim quits. A
 --- walkthrough that never finished opening is closed as far as it got.
 close_view = function(walk)
+  if walk.chat then
+    save_walk(walk)
+  end
   if state.current == walk then
     state.current = nil
   end
@@ -942,7 +1039,7 @@ end
 --- Clicks on the chat's button bar: previous, next, float or side, diff or normal, hide.
 _G.taskdeck_walk_click = function(button)
   local actions = { M.previous, M.next, M.toggle_float, M.toggle_mode, M.toggle_hidden, M.toggle_lines, M.back, M.stop_answer,
-    M.toggle_hidden }
+    M.toggle_hidden, M.redo }
   local action = actions[button]
   if action then
     vim.schedule(action)
