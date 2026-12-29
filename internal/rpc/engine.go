@@ -31,7 +31,7 @@ func (engine appEngine) OpenChat(ctx context.Context, taskID, chatID string) (st
 }
 
 func (engine appEngine) NewChat(ctx context.Context, taskID, name string, sameWorktree bool, brief string) (string, error) {
-	caller, err := engine.application.ResolveCaller("", "", taskID)
+	caller, err := engine.application.CallerFor(taskID, "")
 	if err != nil {
 		return "", err
 	}
@@ -91,7 +91,7 @@ func (engine appEngine) EditTask(_ context.Context, taskID string, request app.E
 }
 
 func (engine appEngine) Handoff(ctx context.Context, taskID, chatID, brief string) (string, error) {
-	caller, err := engine.application.ResolveCaller(taskID+"/"+chatID, "", "")
+	caller, err := engine.application.CallerFor(taskID, chatID)
 	if err != nil {
 		return "", err
 	}
@@ -120,9 +120,7 @@ func (engine appEngine) TaskCard(_ context.Context, taskID string) (CardView, er
 		card.Recent = append(card.Recent, activity.Time.Format("01/02/06 15:04")+" "+activity.Text)
 	}
 	for _, chat := range chats {
-		card.Chats = append(card.Chats, ChatView{ID: chat.ID, Name: chat.Name, State: chat.State,
-			Status: firstNonEmpty(chat.StatusLine, chat.NextAction), Directory: chat.Directory, Main: chat.Main,
-			Retired: chat.Retired, NeedsYou: store.ChatNeedsPerson(chat, now)})
+		card.Chats = append(card.Chats, chatViewOf(chat, now))
 	}
 	return card, nil
 }
@@ -143,6 +141,9 @@ func firstParagraph(brief string) string {
 }
 
 func (engine appEngine) OpenAssistant(ctx context.Context) error {
+	if engine.application.Here == store.SurfaceOrca {
+		return engine.application.OpenAssistantInOrca(ctx, false)
+	}
 	if engine.application.AssistantOpen(ctx) {
 		return nil
 	}
@@ -151,5 +152,29 @@ func (engine appEngine) OpenAssistant(ctx context.Context) error {
 }
 
 func (engine appEngine) ClearAssistant(ctx context.Context) error {
+	if engine.application.Here == store.SurfaceOrca {
+		return engine.application.OpenAssistantInOrca(ctx, true)
+	}
 	return engine.application.ClearAssistant(ctx)
+}
+
+func (engine appEngine) OpenTask(ctx context.Context, taskID string) (string, error) {
+	result, err := engine.application.Resume(ctx, taskID)
+	return result.Message, err
+}
+
+func (engine appEngine) MoveChat(ctx context.Context, taskID, chatID string) (string, error) {
+	result, err := engine.application.MoveChatHere(ctx, taskID, chatID)
+	return result.Message, err
+}
+
+func (engine appEngine) ToggleTaskNeed(_ context.Context, taskID string) (string, error) {
+	task, err := engine.application.ToggleNeedsMe(taskID)
+	if err != nil {
+		return "", err
+	}
+	if task.NeedsMe {
+		return task.Title + " needs you", nil
+	}
+	return task.Title + " no longer needs you", nil
 }

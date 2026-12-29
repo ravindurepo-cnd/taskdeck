@@ -73,13 +73,14 @@ func (app *App) markOrcaWorkspacesCompleted(ctx context.Context, chats []store.C
 	}
 }
 
-// orcaDirectories lists the folders of the live chats that run in Orca, each once.
+// orcaDirectories lists the folders of the live chats that run in Orca in a workspace of their
+// own, each once; a workspace other chats and tasks share is never written to.
 func orcaDirectories(chats []store.Chat) []string {
 	seen := map[string]bool{}
 	var directories []string
 	for _, chat := range store.LiveChats(chats) {
 		directory := filepath.Clean(chat.Directory)
-		if chat.Surface != store.SurfaceOrca || chat.Directory == "" || seen[directory] {
+		if chat.Surface != store.SurfaceOrca || chat.Directory == "" || seen[directory] || !ownsItsWorkspace(chat) {
 			continue
 		}
 		seen[directory] = true

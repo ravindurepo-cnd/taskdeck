@@ -48,6 +48,7 @@ type Chat struct {
 	RetiredAt        *time.Time `json:"retired_at,omitempty"`
 	Surface          string     `json:"surface"`
 	OrcaWorkspace    string     `json:"orca_workspace,omitempty"`
+	OrcaHome         string     `json:"orca_home,omitempty"`
 	OrcaTerminal     string     `json:"orca_terminal,omitempty"`
 	BriefPath        string     `json:"brief_path,omitempty"`
 	State            string     `json:"state,omitempty"`

@@ -237,7 +237,12 @@ func TestRefreshIsSingleFlight(t *testing.T) {
 		}
 		return "[]", nil
 	}
-	go func() { _, _ = application.RefreshHome(context.Background()) }()
+	first := make(chan struct{})
+	go func() {
+		_, _ = application.RefreshHome(context.Background())
+		close(first)
+	}()
+	defer func() { <-first }()
 	for atomic.LoadInt32(&agentCalls) == 0 {
 		time.Sleep(5 * time.Millisecond)
 	}

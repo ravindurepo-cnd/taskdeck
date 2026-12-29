@@ -51,7 +51,7 @@ type CardView struct {
 	Chats    []ChatView `json:"chats"`
 }
 
-// ChatView is one chat on a card.
+// ChatView is one chat on a card; Surface says where it runs, "orca" or "tmux".
 type ChatView struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -61,6 +61,7 @@ type ChatView struct {
 	Main      bool   `json:"main"`
 	Retired   bool   `json:"retired"`
 	NeedsYou  bool   `json:"needsYou"`
+	Surface   string `json:"surface"`
 }
 
 // BoardViewOf turns a ranked board into the view faces draw.
@@ -105,4 +106,15 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// chatViewOf is one chat as a card shows it.
+func chatViewOf(chat store.Chat, now time.Time) ChatView {
+	surface := chat.Surface
+	if surface != store.SurfaceOrca {
+		surface = store.SurfaceTmux
+	}
+	return ChatView{ID: chat.ID, Name: chat.Name, State: chat.State, Status: firstNonEmpty(chat.StatusLine, chat.NextAction),
+		Directory: chat.Directory, Main: chat.Main, Retired: chat.Retired, NeedsYou: store.ChatNeedsPerson(chat, now),
+		Surface: surface}
 }

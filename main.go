@@ -9,12 +9,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"taskdeck/internal/app"
-	"taskdeck/internal/rpc"
 	"taskdeck/internal/timeutil"
 	"taskdeck/internal/tui"
 )
@@ -105,10 +103,7 @@ func run(arguments []string) int {
 	case "skill":
 		return runSkill(rest)
 	case "rpc":
-		if err := rpc.Serve(context.Background(), rpc.NewEngine(application), os.Stdin, os.Stdout, 5*time.Second); err != nil {
-			return fail(err)
-		}
-		return 0
+		return runRpc(application, rest)
 	case "sync":
 		return runSync(application)
 	case "doctor":

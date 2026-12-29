@@ -7,8 +7,10 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"taskdeck/internal/app"
+	"taskdeck/internal/rpc"
 	"taskdeck/internal/store"
 )
 
@@ -232,6 +234,40 @@ func runSkill(arguments []string) int {
 		fmt.Println("wrote", path)
 	}
 	if err != nil {
+		return fail(err)
+	}
+	return 0
+}
+
+// parseRpc reads `taskdeck rpc [--surface orca]`: the place the face runs, or "".
+func parseRpc(arguments []string) (string, error) {
+	line, err := parseCommandLine(arguments, []string{"surface"}, nil)
+	if err != nil {
+		return "", err
+	}
+	surface := line.values["surface"]
+	if surface != "" && surface != store.SurfaceOrca {
+		return "", errors.New("--surface takes orca")
+	}
+	return surface, nil
+}
+
+// runRpc serves a face; from Orca (--surface orca) chats open in Orca and alerts are pushed to
+// the face, which shows them through Orca.
+func runRpc(application *app.App, arguments []string) int {
+	surface, err := parseRpc(arguments)
+	if err != nil {
+		return failUsage(err.Error())
+	}
+	server := rpc.NewServer(rpc.NewEngine(application), os.Stdout)
+	if surface == store.SurfaceOrca {
+		application.Here = store.SurfaceOrca
+		application.Notify = func(_ context.Context, notification app.Notification) error {
+			server.Push("notify", map[string]string{"title": notification.Subtitle, "body": notification.Body})
+			return nil
+		}
+	}
+	if err := server.Serve(context.Background(), os.Stdin, 5*time.Second); err != nil {
 		return fail(err)
 	}
 	return 0

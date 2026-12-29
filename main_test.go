@@ -78,3 +78,15 @@ func TestParseUpdateWithOnlyWordsHasNoID(t *testing.T) {
 		t.Errorf("id = %q, text = %q", id, text)
 	}
 }
+
+func TestParseRpcSurface(t *testing.T) {
+	if surface, err := parseRpc([]string{"--surface", "orca"}); err != nil || surface != "orca" {
+		t.Errorf("surface = %q, err = %v", surface, err)
+	}
+	if surface, err := parseRpc(nil); err != nil || surface != "" {
+		t.Errorf("surface = %q, err = %v", surface, err)
+	}
+	if _, err := parseRpc([]string{"--surface", "x"}); err == nil || err.Error() != "--surface takes orca" {
+		t.Errorf("err = %v", err)
+	}
+}

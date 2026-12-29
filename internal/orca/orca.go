@@ -353,3 +353,8 @@ func ShellCommand(command []string) string {
 	}
 	return strings.Join(quoted, " ")
 }
+
+// InFolder runs command in folder, for a terminal of a workspace that contains the folder.
+func InFolder(folder string, command []string) []string {
+	return append([]string{"sh", "-c", `cd "$0" && exec "$@"`, folder}, command...)
+}

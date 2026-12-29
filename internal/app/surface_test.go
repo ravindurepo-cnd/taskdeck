@@ -46,6 +46,8 @@ func answerOrcaAndTmux(application *App, server *fakeTmuxServer, orcaUp bool, te
 			return `{"ok":true,"result":{"runtime":{"reachable":true}}}`, nil
 		case "terminal list":
 			return terminalList, nil
+		case "worktree ps":
+			return "", errors.New("not asked in these tests")
 		case "terminal create":
 			return `{"ok":true,"result":{"terminal":{"handle":"term_new","title":"x"}}}`, nil
 		}

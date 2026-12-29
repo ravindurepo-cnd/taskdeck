@@ -50,6 +50,8 @@ type App struct {
 	// Here is where this process runs, so chats open where the person is: tmux for the terminal
 	// home and commands (also when empty), orca for taskdeck rpc --surface orca.
 	Here string
+	// askTerminal is the Orca terminal this process last opened the assistant in.
+	askTerminal string
 }
 
 // backgroundLock is the open background.lock while this process holds it.

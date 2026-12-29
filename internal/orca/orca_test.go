@@ -210,3 +210,11 @@ func TestCreateTerminalWithAnUnreadableReplyIsNotAnError(t *testing.T) {
 		t.Errorf("terminal = %+v, err = %v", terminal, err)
 	}
 }
+
+func TestInFolderStartsTheCommandInTheFolder(t *testing.T) {
+	got := InFolder("/w/a b", []string{"claude", "--resume", "s1"})
+	want := []string{"sh", "-c", `cd "$0" && exec "$@"`, "/w/a b", "claude", "--resume", "s1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("InFolder = %q", got)
+	}
+}

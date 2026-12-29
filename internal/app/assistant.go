@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"taskdeck/internal/orca"
 	"time"
 
 	"taskdeck/internal/claude"
@@ -125,4 +126,32 @@ func (app *App) assistantCommand(fresh bool) []string {
 	state.AssistantSession, state.AssistantStarted = NewSessionID(), app.Now()
 	_ = config.SaveState(app.Home, state)
 	return app.claudeCommand(append(arguments, "--session-id", state.AssistantSession)...)
+}
+
+// OpenAssistantInOrca opens the assistant in an Orca terminal titled "✦ Ask" in the Orca
+// workspace that contains the taskdeck folder, starting it fresh when asked; an open one is
+// brought to the front instead of opening another.
+func (app *App) OpenAssistantInOrca(ctx context.Context, fresh bool) error {
+	home, found := app.orcaHomeFor(ctx, app.Home)
+	if !found {
+		return errors.New("Add the folder ~/.taskdeck to Orca to use Ask here")
+	}
+	if app.askTerminal != "" {
+		if terminals, err := app.Orca.Terminals(ctx, home); err == nil {
+			for _, terminal := range terminals {
+				if terminal.Handle != app.askTerminal {
+					continue
+				}
+				if !fresh {
+					return app.Orca.SwitchTo(ctx, terminal.Handle)
+				}
+				_ = app.Orca.CloseTerminal(ctx, terminal.Handle)
+			}
+		}
+	}
+	terminal, err := app.Orca.CreateTerminal(ctx, home, "✦ Ask", orca.InFolder(app.Home, app.assistantCommand(fresh)), true)
+	if err == nil {
+		app.askTerminal = terminal.Handle
+	}
+	return err
 }

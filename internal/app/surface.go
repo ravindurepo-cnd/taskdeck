@@ -22,12 +22,13 @@ type Surface interface {
 	Close(ctx context.Context, task store.Task, chat store.Chat) error
 }
 
-// OpenedChat says how a surface opened a chat: Description for the person, and the tmux window
-// or Orca terminal it runs in.
+// OpenedChat says how a surface opened a chat: Description for the person, the tmux window or
+// Orca terminal it runs in, and the Orca workspace holding that terminal.
 type OpenedChat struct {
 	Description string
 	WindowID    string
 	Terminal    string
+	OrcaHome    string
 }
 
 // orcaCheckInterval is how long one answer about whether Orca is running is trusted.
@@ -182,6 +183,9 @@ func (app *App) OpenChat(ctx context.Context, taskID, chatID string, focus bool)
 		if opened.Terminal != "" {
 			current.OrcaTerminal = opened.Terminal
 		}
+		if opened.OrcaHome != "" {
+			current.OrcaHome = opened.OrcaHome
+		}
 		return nil
 	})
 	if err != nil {
@@ -256,9 +260,10 @@ func (app *App) startChat(ctx context.Context, task store.Task, chat store.Chat,
 	if err != nil {
 		return chat, opened, err
 	}
-	if opened.Terminal != "" {
+	if opened.Terminal != "" || opened.OrcaHome != "" {
 		if chat, err = app.changeChat(task.ID, chat.ID, func(current *store.Chat) error {
-			current.OrcaTerminal = opened.Terminal
+			current.OrcaTerminal = valueOr(opened.Terminal, current.OrcaTerminal)
+			current.OrcaHome = valueOr(opened.OrcaHome, current.OrcaHome)
 			return nil
 		}); err != nil {
 			return chat, opened, err

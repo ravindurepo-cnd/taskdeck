@@ -118,3 +118,11 @@ func comparablePath(path string) string {
 	}
 	return cleaned
 }
+
+// CallerFor is a task's chat named by the home screen or the panel; chatID "" is its main chat.
+func (app *App) CallerFor(taskID, chatID string) (Caller, error) {
+	if chatID == "" {
+		return app.callerFromTask(taskID)
+	}
+	return app.callerFromEnvironment(taskID + "/" + chatID)
+}

@@ -22,6 +22,7 @@ type fakeEngine struct {
 	board     app.Board
 	refreshes int
 	opened    [][2]string
+	calls     []string
 }
 
 func (engine *fakeEngine) Refresh(context.Context) (app.Board, error) {
@@ -68,7 +69,25 @@ func (engine *fakeEngine) Handoff(context.Context, string, string, string) (stri
 }
 func (engine *fakeEngine) TaskCard(context.Context, string) (CardView, error) { return CardView{}, nil }
 func (engine *fakeEngine) OpenAssistant(context.Context) error                { return nil }
-func (engine *fakeEngine) ClearAssistant(context.Context) error               { return nil }
+func (engine *fakeEngine) OpenTask(_ context.Context, taskID string) (string, error) {
+	engine.record("task.open", taskID, "")
+	return "opened", nil
+}
+func (engine *fakeEngine) MoveChat(_ context.Context, taskID, chatID string) (string, error) {
+	engine.record("chat.move", taskID, chatID)
+	return "moved", nil
+}
+func (engine *fakeEngine) ToggleTaskNeed(_ context.Context, taskID string) (string, error) {
+	engine.record("task.toggleNeed", taskID, "")
+	return "toggled", nil
+}
+
+func (engine *fakeEngine) record(method, taskID, chatID string) {
+	engine.mutex.Lock()
+	defer engine.mutex.Unlock()
+	engine.calls = append(engine.calls, method+" "+taskID+" "+chatID)
+}
+func (engine *fakeEngine) ClearAssistant(context.Context) error { return nil }
 
 func boardWithChatRows() app.Board {
 	task := store.Task{ID: "t1", Title: "Delivery day", Kind: store.KindCode, NextAction: "Release the hold"}
@@ -205,4 +224,40 @@ func TestChatOpenCallsTheEngine(t *testing.T) {
 func mustJSON(value any) []byte {
 	data, _ := json.Marshal(value)
 	return data
+}
+
+func TestServerPushesNotify(t *testing.T) {
+	var output strings.Builder
+	server := NewServer(&fakeEngine{board: boardWithChatRows()}, &output)
+	server.Push("notify", map[string]string{"title": "Track 860: your move", "body": "Release the hold"})
+	if got := strings.TrimSpace(output.String()); got != `{"method":"notify","params":{"body":"Release the hold","title":"Track 860: your move"}}` {
+		t.Errorf("output = %s", got)
+	}
+}
+
+func TestNewMethodsReachTheEngine(t *testing.T) {
+	engine := &fakeEngine{board: boardWithChatRows()}
+	send, next, stop := serve(t, engine, time.Hour)
+	defer stop()
+	send(`{"id":1,"method":"task.open","params":{"task":"t1"}}`)
+	_ = nextResponse(next, 1)
+	send(`{"id":2,"method":"chat.move","params":{"task":"t1","chat":"c2"}}`)
+	_ = nextResponse(next, 2)
+	send(`{"id":3,"method":"task.toggleNeed","params":{"task":"t1"}}`)
+	_ = nextResponse(next, 3)
+	engine.mutex.Lock()
+	defer engine.mutex.Unlock()
+	want := []string{"task.open t1 ", "chat.move t1 c2", "task.toggleNeed t1 "}
+	if strings.Join(engine.calls, "|") != strings.Join(want, "|") {
+		t.Errorf("calls = %q", engine.calls)
+	}
+}
+
+func TestCardChatsSayWhereTheyRun(t *testing.T) {
+	if view := chatViewOf(store.Chat{ID: "c1", Surface: store.SurfaceOrca}, now); view.Surface != "orca" {
+		t.Errorf("view = %+v", view)
+	}
+	if view := chatViewOf(store.Chat{ID: "c2"}, now); view.Surface != "tmux" {
+		t.Errorf("view = %+v", view)
+	}
 }

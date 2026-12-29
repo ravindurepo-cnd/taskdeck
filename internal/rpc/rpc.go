@@ -19,6 +19,9 @@ type Engine interface {
 	Refresh(ctx context.Context) (app.Board, error)
 	Now() time.Time
 	OpenChat(ctx context.Context, taskID, chatID string) (string, error)
+	OpenTask(ctx context.Context, taskID string) (string, error)
+	MoveChat(ctx context.Context, taskID, chatID string) (string, error)
+	ToggleTaskNeed(ctx context.Context, taskID string) (string, error)
 	NewChat(ctx context.Context, taskID, name string, sameWorktree bool, brief string) (string, error)
 	RetireChat(ctx context.Context, taskID, chatID string) error
 	RestoreChat(ctx context.Context, taskID, chatID string) error
@@ -58,7 +61,8 @@ type params struct {
 	Priority     int     `json:"priority"`
 }
 
-type server struct {
+// Server answers one face over JSON lines and pushes it messages; see Serve.
+type Server struct {
 	engine     Engine
 	output     io.Writer
 	writeMutex sync.Mutex
@@ -66,12 +70,26 @@ type server struct {
 	lastSent   string
 }
 
+// NewServer prepares a server that writes to output.
+func NewServer(engine Engine, output io.Writer) *Server {
+	return &Server{engine: engine, output: output}
+}
+
+// Push sends the face a message it did not ask for, such as {"method": "notify"}.
+func (served *Server) Push(method string, params any) {
+	served.write(map[string]any{"method": method, "params": params})
+}
+
 // Serve answers requests from input until it ends, refreshing the board every refreshEvery and
 // on hint.refresh, and pushing board.changed whenever the board a face would draw changed.
 func Serve(ctx context.Context, engine Engine, input io.Reader, output io.Writer, refreshEvery time.Duration) error {
+	return NewServer(engine, output).Serve(ctx, input, refreshEvery)
+}
+
+// Serve answers requests from input until it ends; see the package-level Serve.
+func (served *Server) Serve(ctx context.Context, input io.Reader, refreshEvery time.Duration) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	served := &server{engine: engine, output: output}
 	go served.refreshLoop(ctx, refreshEvery)
 	lines := bufio.NewScanner(input)
 	lines.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -84,7 +102,7 @@ func Serve(ctx context.Context, engine Engine, input io.Reader, output io.Writer
 	return lines.Err()
 }
 
-func (served *server) refreshLoop(ctx context.Context, every time.Duration) {
+func (served *Server) refreshLoop(ctx context.Context, every time.Duration) {
 	served.refresh(ctx)
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
@@ -99,7 +117,7 @@ func (served *server) refreshLoop(ctx context.Context, every time.Duration) {
 }
 
 // refresh loads the board and pushes it when it differs from the last one sent.
-func (served *server) refresh(ctx context.Context) (BoardView, error) {
+func (served *Server) refresh(ctx context.Context) (BoardView, error) {
 	board, err := served.engine.Refresh(ctx)
 	if err != nil {
 		return BoardView{}, err
@@ -111,12 +129,12 @@ func (served *server) refresh(ctx context.Context) (BoardView, error) {
 	served.lastSent = string(encoded)
 	served.stateMutex.Unlock()
 	if changed {
-		served.write(map[string]any{"method": "board.changed", "params": view})
+		served.Push("board.changed", view)
 	}
 	return view, nil
 }
 
-func (served *server) write(message any) {
+func (served *Server) write(message any) {
 	encoded, err := json.Marshal(message)
 	if err != nil {
 		return
@@ -126,7 +144,7 @@ func (served *server) write(message any) {
 	_, _ = served.output.Write(append(encoded, '\n'))
 }
 
-func (served *server) handle(ctx context.Context, line []byte) {
+func (served *Server) handle(ctx context.Context, line []byte) {
 	var incoming request
 	if err := json.Unmarshal(line, &incoming); err != nil {
 		served.write(map[string]any{"id": nil, "error": map[string]string{"message": "unreadable request: " + err.Error()}})
@@ -143,7 +161,7 @@ func (served *server) handle(ctx context.Context, line []byte) {
 	served.reply(incoming.ID, result, err)
 }
 
-func (served *server) reply(id json.RawMessage, result any, err error) {
+func (served *Server) reply(id json.RawMessage, result any, err error) {
 	if err != nil {
 		served.write(map[string]any{"id": id, "error": map[string]string{"message": err.Error()}})
 		return
@@ -158,7 +176,7 @@ func messageResult(message string, err error) (any, error) {
 	return map[string]string{"message": message}, err
 }
 
-func (served *server) dispatch(ctx context.Context, method string, given params) (any, error) {
+func (served *Server) dispatch(ctx context.Context, method string, given params) (any, error) {
 	engine := served.engine
 	switch method {
 	case "board.get", "hint.refresh":
@@ -171,6 +189,12 @@ func (served *server) dispatch(ctx context.Context, method string, given params)
 		return engine.TaskCard(ctx, given.Task)
 	case "chat.open":
 		return messageResult(engine.OpenChat(ctx, given.Task, given.Chat))
+	case "task.open":
+		return messageResult(engine.OpenTask(ctx, given.Task))
+	case "chat.move":
+		return messageResult(engine.MoveChat(ctx, given.Task, given.Chat))
+	case "task.toggleNeed":
+		return messageResult(engine.ToggleTaskNeed(ctx, given.Task))
 	case "chat.new":
 		return messageResult(engine.NewChat(ctx, given.Task, given.Name, given.SameWorktree, given.Brief))
 	case "chat.retire":
