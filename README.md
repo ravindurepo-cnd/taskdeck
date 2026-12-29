@@ -124,26 +124,34 @@ panel that is coming next.
 
 ## taskdeck inside Orca
 
-Orca 1.4.291 or newer shows taskdeck as a panel in its right sidebar: the same list, card and
-keys as the terminal home, with buttons for every action. To load it (once):
+In Orca, taskdeck uses Orca's own pieces: a task is an Orca worktree in the left bar, and its
+chats are Orca's chats, in the Chat or CLI view your Orca setting picks. The home screen is the
+same program as the terminal home, in one tab of a "taskdeck" entry at the top of the left bar.
+
+Set it up once:
 
 ```
-orca plugin dev load ~/Documents/taskdeck-phase-1/orca-plugin
+taskdeck orca setup                                   # adds the taskdeck folder to Orca's left bar
+orca plugin dev load ~/Documents/taskdeck/orca-plugin  # Orca asks you to approve it
 ```
 
-Orca asks you to approve it, because it runs `taskdeck rpc` on your Mac (Settings → Plugins
-shows what it may do). Then click the taskdeck icon in the right sidebar, or "N need you" in
-Orca's status bar.
-
-- **Keys:** the terminal home's, plus `m` to move a chat into Orca. Enter on a chat opens it in an
-  Orca terminal, so it shows in Orca's phone app.
-- **Chats in folders Orca doesn't list** (such as `.claude/worktrees/…`) open in the Orca
-  workspace that contains the folder.
-- **Alerts** show as Orca notifications when the panel's helper is the taskdeck process doing
-  background work (the first one started); otherwise they come as macOS notifications.
-- **✦ Ask** opens in an Orca terminal; add the `~/.taskdeck` folder to Orca once for that.
-- The panel finds taskdeck at `~/.local/bin/taskdeck`; change it under the plugin's settings.
-- `taskdeck doctor` says when Orca is too old for the panel.
+- **⌘⇧H** (or clicking "N need you" in the status bar) shows the home tab with the keys working
+  at once. **⌘⇧W** in a worktree opens that chat's walkthrough as a tab, or goes back to it;
+  quitting the walkthrough closes its tab and returns to the chat.
+- **One tab per chat.** Opening a chat switches to its tab, found by Orca's own ids, even after
+  Orca restarts. A chat whose conversation is not running reopens in a terminal tab (Orca
+  continues conversations only there). Orca cannot switch to a Chat-view tab by command, so for
+  one taskdeck shows its worktree and you click the tab.
+- **In step both ways.** Chats you start in Orca in a task's worktree join that task. The first
+  time, the home lists Orca's worktrees that belong to no task: bring each in, delete it, or
+  ignore it for good (`O` lists them again; the header counts them). A worktree removed in Orca
+  moves its task to history; a chat closed in Orca is retired.
+- **Done** removes a finished task's worktree only when nothing is unsaved or unpushed, and
+  otherwise asks. **X** deletes a task and its worktree after a confirmation that names what it
+  loses.
+- **✦ Ask** opens as an Orca chat in the taskdeck entry.
+- **Alerts** come as Orca notifications; they cannot be clicked through, so they name ⌘⇧H.
+- The plugin finds taskdeck at `~/.local/bin/taskdeck`; change it under the plugin's settings.
 
 ## Walk through the changes
 
