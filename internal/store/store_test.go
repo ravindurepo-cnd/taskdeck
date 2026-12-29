@@ -276,3 +276,26 @@ func TestInProgressReasonsAreHonest(t *testing.T) {
 		t.Errorf("at check-back time: %s, %q", group.Title(), reason)
 	}
 }
+
+// A sync that read the task before done archived it must not bring its folder back:
+// a folder without task.json shows up as a broken task.
+func TestWritesAfterArchiveDoNotRecreateTheTask(t *testing.T) {
+	taskStore := New(t.TempDir())
+	task := &Task{Title: "Finished"}
+	if err := taskStore.Create(task, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskStore.Archive(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	link := SessionLink{SessionID: "436b1129-1c98-4367-b061-0b742a0e8d1a", Created: now, Worktree: "/work"}
+	if err := taskStore.LinkSession(task.ID, link); err == nil {
+		t.Error("LinkSession on an archived task should fail")
+	}
+	if err := taskStore.Log(task.ID, now, "link_session", nil); err == nil {
+		t.Error("Log on an archived task should fail")
+	}
+	if _, err := os.Stat(taskStore.Dir(task.ID)); err == nil {
+		t.Error("archived task's folder was recreated under tasks/")
+	}
+}

@@ -28,8 +28,12 @@ func (store *Store) LinkSession(id string, link SessionLink) error {
 	if !sessionFileNamePattern.MatchString(link.SessionID) {
 		return fmt.Errorf("invalid session id %q", link.SessionID)
 	}
+	// Mkdir, not MkdirAll: when done has just moved the task to archive/, recreating
+	// tasks/<id>/ would leave a folder without task.json, listed as a broken task.
 	folder := filepath.Join(store.Dir(id), "sessions")
-	if err := os.MkdirAll(folder, 0o755); err != nil {
+	if err := os.Mkdir(folder, 0o755); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("no open task %s", id)
+	} else if err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
 	path := filepath.Join(folder, link.SessionID+".json")
