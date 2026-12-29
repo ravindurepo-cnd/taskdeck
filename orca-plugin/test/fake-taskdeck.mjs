@@ -32,6 +32,9 @@ function write(message) {
 }
 
 write({ method: 'board.changed', params: board })
+if (process.env.FAKE_TASKDECK_NOTIFY) {
+  write({ method: 'notify', params: { title: 'Track 860: your move', body: 'Release the hold' } })
+}
 const lines = createInterface({ input: process.stdin })
 lines.on('line', (line) => {
   const request = JSON.parse(line)
