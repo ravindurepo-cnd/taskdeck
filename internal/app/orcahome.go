@@ -5,9 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
+	"syscall"
 
 	"taskdeck/internal/config"
 	"taskdeck/internal/orca"
+	"taskdeck/internal/runner"
 	"taskdeck/internal/store"
 )
 
@@ -44,7 +48,8 @@ func (app *App) OrcaSetup(ctx context.Context) error {
 }
 
 // OrcaHome is the terminal handle of the home's tab in the taskdeck folder: the one it was
-// opened in, found by its pane, or a new tab running taskdeck's home.
+// opened in, found by its pane, while the home still runs there; otherwise a new tab running
+// taskdeck's home, replacing a tab whose home has stopped (q, Ctrl-C or a crash).
 func (app *App) OrcaHome(ctx context.Context) (string, error) {
 	if err := app.requireTaskdeckFolder(ctx); err != nil {
 		return "", err
@@ -53,9 +58,13 @@ func (app *App) OrcaHome(ctx context.Context) (string, error) {
 	if state.OrcaHomePane != "" {
 		if terminals, err := app.Orca.Terminals(ctx, app.Home); err == nil {
 			for _, terminal := range terminals {
-				if terminal.PaneKey == state.OrcaHomePane {
+				if terminal.PaneKey != state.OrcaHomePane {
+					continue
+				}
+				if app.orcaHomeRunning(ctx, state.OrcaHomePID) {
 					return terminal.Handle, nil
 				}
+				_ = app.Orca.CloseTab(ctx, terminal.Handle)
 			}
 		}
 	}
@@ -68,6 +77,26 @@ func (app *App) OrcaHome(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return terminal.Handle, config.UpdateState(app.Home, func(state *config.State) { state.OrcaHomePane = terminal.PaneKey })
+}
+
+// MarkOrcaHomeRunning records the home that just started in its Orca tab: its process, and
+// its tab's pane when known.
+func (app *App) MarkOrcaHomeRunning(pid int, pane string) error {
+	return config.UpdateState(app.Home, func(state *config.State) {
+		state.OrcaHomePID = pid
+		if pane != "" {
+			state.OrcaHomePane = pane
+		}
+	})
+}
+
+// orcaHomeRunning reports whether pid is a taskdeck process that is still running.
+func (app *App) orcaHomeRunning(ctx context.Context, pid int) bool {
+	if pid <= 0 || syscall.Kill(pid, 0) != nil {
+		return false
+	}
+	output, err := app.Runner.Run(ctx, runner.Command{Name: "ps", Arguments: []string{"-o", "command=", "-p", strconv.Itoa(pid)}})
+	return err == nil && strings.Contains(output, "taskdeck")
 }
 
 // WalkOpened is a walkthrough tab: the message for the person and the terminal to focus.

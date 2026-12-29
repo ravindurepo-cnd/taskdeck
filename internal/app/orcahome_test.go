@@ -2,10 +2,13 @@ package app
 
 import (
 	"context"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
 	"taskdeck/internal/config"
+	"taskdeck/internal/runner"
 	"taskdeck/internal/store"
 )
 
@@ -18,10 +21,21 @@ func orcaHomeFixture(t *testing.T) (*App, *fakeOrcaHost) {
 	return application, host
 }
 
+// homeProcessAnswers makes ps describe pid as a running taskdeck home.
+func homeProcessAnswers(application *App, host *fakeOrcaHost) {
+	fakeRunnerOf(application).Respond = func(command runner.Command) (string, error) {
+		if command.Name == "ps" {
+			return "/Users/me/.local/bin/taskdeck home\n", nil
+		}
+		return host.respond(command)
+	}
+}
+
 func TestOrcaHomeReusesItsTab(t *testing.T) {
 	application, host := orcaHomeFixture(t)
+	homeProcessAnswers(application, host)
 	state := config.LoadState(application.Home)
-	state.OrcaHomePane = "tab-h:leaf-h"
+	state.OrcaHomePane, state.OrcaHomePID = "tab-h:leaf-h", os.Getpid()
 	_ = config.SaveState(application.Home, state)
 	host.terminals = `{"handle":"term_home","tabId":"tab-h","leafId":"leaf-h","worktreePath":"` + application.Home + `"}`
 	handle, err := application.OrcaHome(context.Background())
@@ -176,5 +190,45 @@ func TestAskKeyInTheOrcaHomeOpensAskInOrca(t *testing.T) {
 		if strings.HasPrefix(line, "tmux") {
 			t.Errorf("used tmux in Orca: %s", line)
 		}
+	}
+}
+
+// stoppedProcess is the id of a process that has already ended.
+func stoppedProcess(t *testing.T) int {
+	t.Helper()
+	process := exec.Command("true")
+	if err := process.Run(); err != nil {
+		t.Fatal(err)
+	}
+	return process.Process.Pid
+}
+
+func TestOrcaHomeReplacesATabWhoseHomeStopped(t *testing.T) {
+	application, host := orcaHomeFixture(t)
+	homeProcessAnswers(application, host)
+	state := config.LoadState(application.Home)
+	state.OrcaHomePane, state.OrcaHomePID = "tab-h:leaf-h", stoppedProcess(t)
+	_ = config.SaveState(application.Home, state)
+	host.terminals = `{"handle":"term_empty","tabId":"tab-h","leafId":"leaf-h","worktreePath":"` + application.Home + `"}`
+	host.created = `{"ok":true,"result":{"terminal":{"handle":"term_new","paneKey":"tab-n:leaf-n"}}}`
+	handle, err := application.OrcaHome(context.Background())
+	if err != nil || handle != "term_new" {
+		t.Fatalf("handle = %q, err = %v", handle, err)
+	}
+	if closed, found := ranOrca(application, "terminal close"); !found || !strings.Contains(closed.String(), "term_empty --tab") {
+		t.Errorf("commands = %v", fakeRunnerOf(application).CommandLines())
+	}
+	if pane := config.LoadState(application.Home).OrcaHomePane; pane != "tab-n:leaf-n" {
+		t.Errorf("saved pane = %q", pane)
+	}
+}
+
+func TestHomeInOrcaRemembersItsProcessAndTab(t *testing.T) {
+	application, _ := orcaHomeFixture(t)
+	if err := application.MarkOrcaHomeRunning(4242, "tab-h:leaf-h"); err != nil {
+		t.Fatal(err)
+	}
+	if state := config.LoadState(application.Home); state.OrcaHomePID != 4242 || state.OrcaHomePane != "tab-h:leaf-h" {
+		t.Errorf("state = %+v", state)
 	}
 }

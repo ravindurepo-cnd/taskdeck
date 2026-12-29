@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"taskdeck/internal/app"
 	"taskdeck/internal/orca"
 	"taskdeck/internal/runner"
@@ -85,5 +87,20 @@ func TestXAsksBeforeDeleting(t *testing.T) {
 	press(t, model, key("enter"))
 	if removed, found := fake.Find("orca worktree rm"); !found || !strings.Contains(removed.String(), "--force") {
 		t.Errorf("commands = %v", fake.CommandLines())
+	}
+}
+
+func TestQKeepsTheOrcaHomeOpen(t *testing.T) {
+	application, _ := orcaHomeApplication(t, t.TempDir())
+	_ = application.SetOrcaChecklistDone()
+	model := startedModel(t, application)
+	updated, command := model.Update(key("q"))
+	if command != nil {
+		if _, quit := command().(tea.QuitMsg); quit {
+			t.Fatal("q closed the home in Orca")
+		}
+	}
+	if view := plainView(updated.(Model)); !strings.Contains(view, "⌘⇧H") {
+		t.Errorf("view:\n%s", view)
 	}
 }

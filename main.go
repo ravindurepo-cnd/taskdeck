@@ -144,6 +144,9 @@ func failUsage(message string) int {
 }
 
 func runHomeScreen(application *app.App) int {
+	if os.Getenv(app.HereVariable) == store.SurfaceOrca {
+		_ = application.MarkOrcaHomeRunning(os.Getpid(), os.Getenv("ORCA_PANE_KEY"))
+	}
 	finalModel, err := tea.NewProgram(tui.New(application), tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
 	if err != nil {
 		return fail(err)

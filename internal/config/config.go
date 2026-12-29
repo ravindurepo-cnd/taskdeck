@@ -317,6 +317,8 @@ type State struct {
 	OrcaChecklistDone bool `json:"orca_checklist_done,omitempty"`
 	// OrcaHomePane is the pane key of the home's tab in Orca.
 	OrcaHomePane string `json:"orca_home_pane,omitempty"`
+	// OrcaHomePID is the process of the home running in that tab.
+	OrcaHomePID int `json:"orca_home_pid,omitempty"`
 	// AskOrcaSession and AskOrcaPane are where Ask lives in Orca (a chat, or a terminal's pane).
 	AskOrcaSession string `json:"ask_orca_session,omitempty"`
 	AskOrcaPane    string `json:"ask_orca_pane,omitempty"`

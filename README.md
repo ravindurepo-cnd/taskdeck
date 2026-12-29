@@ -80,8 +80,11 @@ how many tasks need you. Click them, or press `Ctrl-b h`, `Ctrl-b P`, `Ctrl-b D`
 After the install (and approving the plugin), Orca's left bar has a **.taskdeck** entry; its "taskdeck home" tab is the same home screen as in the terminal. Each code task is an Orca
 worktree and its chats are Orca's chats, in the Chat or CLI view your Orca setting picks.
 
-- **⌘⇧H** anywhere in Orca (or clicking "N need you" in the status bar) shows the home with its
-  keys working at once. **⌘⇧W** in a worktree opens that chat's walkthrough as a tab.
+- **⌘⇧H** anywhere in Orca (or clicking "taskdeck" / "N need you" in the status bar, or
+  "taskdeck: Show home" in the command palette) shows the home with its keys working at once.
+  The home always comes back: if its tab was closed, or the home stopped (Ctrl-C, a crash), ⌘⇧H
+  opens a fresh one. `q` does not close the home in Orca. **⌘⇧W** in a worktree opens that
+  chat's walkthrough as a tab.
 - **One tab per chat.** Enter on a chat switches to its tab, found by Orca's own ids, even after
   Orca restarts. A chat that is not running reopens in a terminal tab (Orca continues
   conversations only there). Orca cannot switch to a Chat-view tab by command, so for one taskdeck

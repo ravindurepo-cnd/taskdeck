@@ -255,6 +255,10 @@ func (model Model) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c":
 		return model, tea.Quit
 	case "q":
+		if model.application.Here == store.SurfaceOrca {
+			model.message = "this is taskdeck's home in Orca and it stays open: ⌘⇧H brings you back here from anywhere"
+			return model, nil
+		}
 		return model.leave()
 	case "j", "down":
 		model.moveCursor(1)
