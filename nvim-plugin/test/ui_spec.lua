@@ -40,7 +40,10 @@ end
 local function sent_messages(log)
   local messages = {}
   for _, line in ipairs(vim.fn.filereadable(log) == 1 and vim.fn.readfile(log) or {}) do
-    table.insert(messages, vim.json.decode(line).message.content)
+    local decoded = vim.json.decode(line)
+    if decoded.type == "user" then
+      table.insert(messages, decoded.message.content)
+    end
   end
   return messages
 end
@@ -78,8 +81,21 @@ local function helper_starts(log)
 end
 
 local function count_answers(text)
-  local _, answers = text:gsub("helper:", "")
+  local _, answers = ("\n" .. text .. "\n"):gsub("\n  Helper\n", "")
   return answers
+end
+
+--- The navigator's target entry for wanted ({step = n} or {branch = n, place = n}).
+local function navigator_entry(wanted)
+  for _, entry in ipairs(state.current.chat.navigator_targets or {}) do
+    if vim.deep_equal(entry.target, wanted) then
+      return entry
+    end
+  end
+end
+
+local function shown_file()
+  return vim.fn.fnamemodify(vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(state.current.windows.after)), ":t")
 end
 
 --- Waits until the helper has been sent count messages and has answered them all.
@@ -109,6 +125,86 @@ local function overlaps(first, second)
 end
 
 return {
+  ["a place the helper jumps to becomes a dot you can go back to"] = function()
+    vim.env.FAKE_CLAUDE_DELAY = "2"
+    local folder = open("commit")
+    vim.env.FAKE_CLAUDE_DELAY = nil
+    tools.call(vim.json.encode({ tool = "walk_goto", arguments = { path = folder .. "/b.go", line = 3 } }))
+    local navigator_text = table.concat(vim.api.nvim_buf_get_lines(state.current.chat.navigator, 0, -1, false), "\n")
+    walk.next()
+    local place = navigator_entry({ branch = 1, place = 1 })
+    walk.navigator_click(place.line, place.first)
+    local file, line = shown_file(), vim.api.nvim_win_get_cursor(state.current.windows.after)[1]
+    local step = navigator_entry({ step = 1 })
+    walk.navigator_click(step.line, step.first)
+    local back_file, index = shown_file(), state.current.index
+    local before_shown = state.current.windows.before and vim.api.nvim_win_is_valid(state.current.windows.before)
+    close_all()
+    assert(navigator_text:find("╰─◉  b.go:3", 1, true), navigator_text)
+    assert(file == "b.go" and line == 3, file .. ":" .. line)
+    assert(back_file == "a.go" and index == 1 and before_shown, back_file .. " " .. index)
+  end,
+  ["clicking a step dot goes to that step"] = function()
+    open("commit")
+    local second = navigator_entry({ step = 2 })
+    vim.api.nvim_set_current_win(state.current.chat.windows.navigator)
+    walk.navigator_click(second.line, second.first)
+    local index, window = state.current.index, vim.api.nvim_get_current_win()
+    local after = state.current.windows.after
+    close_all()
+    assert(index == 2, tostring(index))
+    assert(window == after, "the code window does not have the cursor")
+  end,
+  ["a hidden chat has a button in the code window to show it"] = function()
+    open("commit")
+    walk.toggle_hidden()
+    local bar = vim.wo[state.current.windows.after].winbar
+    _G.taskdeck_walk_click(9)
+    local shown = vim.wait(2000, function()
+      local window = state.current.chat.windows.conversation
+      return window ~= nil and vim.api.nvim_win_is_valid(window)
+    end)
+    close_all()
+    assert(bar:find("Show chat", 1, true), bar)
+    assert(shown, "the chat did not come back")
+  end,
+  ["messages are labelled and coloured by who wrote them"] = function()
+    local _, log = open("commit")
+    wait_for_answers(log, 1)
+    walk.ask_question("why is it written twice?")
+    wait_for_answers(log, 2)
+    local lines = vim.api.nvim_buf_get_lines(state.current.chat.conversation, 0, -1, false)
+    local groups = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(state.current.chat.conversation, -1, 0, -1, { details = true })) do
+      local details = mark[4]
+      groups[details.hl_group or (details.virt_text and details.virt_text[1][2]) or ""] = true
+    end
+    close_all()
+    assert(vim.tbl_contains(lines, "  You") and vim.tbl_contains(lines, "  Helper"), vim.inspect(lines))
+    assert(groups.TaskdeckWalkYou and groups.TaskdeckWalkHelper, vim.inspect(groups))
+  end,
+  ["stop ends the helper's answer"] = function()
+    vim.env.FAKE_CLAUDE_DELAY = "1"
+    local _, log = open("commit")
+    vim.env.FAKE_CLAUDE_DELAY = nil
+    walk.stop_answer()
+    local interrupted = vim.wait(5000, function()
+      return vim.fn.filereadable(log) == 1 and table.concat(vim.fn.readfile(log), "\n"):find('"interrupt"', 1, true) ~= nil
+        and state.current.running == nil
+    end)
+    local text = conversation_text()
+    close_all()
+    assert(interrupted, "no interrupt was sent")
+    assert(text:find("stopped", 1, true), text)
+  end,
+  ["the button bar has the actions"] = function()
+    open("commit")
+    local bar = vim.wo[state.current.chat.windows.navigator].winbar
+    close_all()
+    for _, label in ipairs({ "Prev", "Next", "Normal", "Lines", "Back", "Stop", "Float", "Hide" }) do
+      assert(bar:find(label, 1, true), label .. " is missing: " .. bar)
+    end
+  end,
   ["each section shows only its own explanation"] = function()
     local _, log = open("commit")
     wait_for_answers(log, 1)

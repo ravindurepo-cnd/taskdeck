@@ -3,7 +3,8 @@
 # the end of the turn. Settings: FAKE_CLAUDE_FAIL fails at once; FAKE_CLAUDE_DIE_ON=n dies on the
 # n-th message; FAKE_CLAUDE_DELAY waits before answering; FAKE_CLAUDE_ERROR answers with an error
 # result; FAKE_CLAUDE_TOUR answers tour requests with one stop; FAKE_CLAUDE_LOG, _ARGS_LOG and
-# _ENV_LOG record the messages, the arguments and the environment.
+# _ENV_LOG record the messages, the arguments and the environment. A control request (Stop) is
+# acknowledged and not answered.
 if [ -n "$FAKE_CLAUDE_ARGS_LOG" ]; then
   printf 'START %s\n' "$*" >> "$FAKE_CLAUDE_ARGS_LOG"
 fi
@@ -17,10 +18,16 @@ fi
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"fake-session"}'
 count=0
 while IFS= read -r line; do
-  count=$((count + 1))
   if [ -n "$FAKE_CLAUDE_LOG" ]; then
     printf '%s\n' "$line" >> "$FAKE_CLAUDE_LOG"
   fi
+  case "$line" in
+    *'"control_request"'*)
+      printf '%s\n' '{"type":"control_response","response":{"subtype":"success"}}'
+      continue
+      ;;
+  esac
+  count=$((count + 1))
   if [ -n "$FAKE_CLAUDE_DIE_ON" ] && [ "$count" -eq "$FAKE_CLAUDE_DIE_ON" ]; then
     echo "connection lost" >&2
     exit 1

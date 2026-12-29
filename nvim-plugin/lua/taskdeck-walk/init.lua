@@ -211,6 +211,19 @@ local function ensure_before_window(walk)
   end
 end
 
+--- The code window's top bar: where the person is and, while the chat is hidden, a button that
+--- shows it again.
+local function set_code_bar(walk, title)
+  walk.code_title = title or walk.code_title or ""
+  local bar = " " .. layout.escape_bar(walk.code_title)
+  if walk.hidden then
+    bar = bar .. "  " .. layout.button(9, "☰ Show chat")
+  end
+  if walk.windows.after and vim.api.nvim_win_is_valid(walk.windows.after) then
+    vim.wo[walk.windows.after].winbar = bar
+  end
+end
+
 --- Opens a file of the walkthrough's repository in the code window.
 local function show_file(walk, path)
   local buffer = vim.fn.bufadd(path:sub(1, 1) == "/" and path or (walk.root .. "/" .. path))
@@ -223,6 +236,7 @@ end
 
 --- Shows the current section side by side and, unless quiet, asks the helper to explain it.
 local function show_section(walk, quiet)
+  walk.position = nil
   local section = walk.sections[walk.index]
   local filetype = vim.filetype.match({ filename = section.path }) or ""
   ensure_before_window(walk)
@@ -248,7 +262,7 @@ local function show_section(walk, quiet)
   place_cursor(walk.windows.after, math.max(line, 1))
   vim.wo[walk.windows.before].winbar = " before"
   local title = string.format("Section %d of %d · %s", walk.index, #walk.sections, section.path)
-  vim.wo[walk.windows.after].winbar = " " .. title
+  set_code_bar(walk, title)
   layout.show_card(walk, "section:" .. walk.index, title)
   if quiet then
     return
@@ -271,6 +285,7 @@ local function show_stop(walk, quiet)
   if not stop then
     return
   end
+  walk.position = nil
   set_diff(walk, false)
   if walk.windows.before and vim.api.nvim_win_is_valid(walk.windows.before) then
     vim.api.nvim_win_close(walk.windows.before, true)
@@ -284,7 +299,7 @@ local function show_stop(walk, quiet)
   place_cursor(walk.windows.after, line)
   local title = string.format("Stop %d of %d · %s · %s", walk.stop_index, #walk.stops, stop.title,
     vim.fn.fnamemodify(vim.api.nvim_buf_get_name(buffer), ":~:."))
-  vim.wo[walk.windows.after].winbar = " " .. title
+  set_code_bar(walk, title)
   layout.show_card(walk, "tour:" .. walk.tour_number .. ":stop:" .. walk.stop_index, title)
   if quiet then
     return
@@ -293,6 +308,106 @@ local function show_stop(walk, quiet)
     explain(walk, string.format("Line %d of this stop (%s line %d). Explain it in one sentence.", walk.line, stop.path, line))
   else
     explain(walk, string.format("Stop %d of %d: %s lines %d-%d (%s). Explain it.", walk.stop_index, #walk.stops, stop.path, stop.start_line, stop.end_line, stop.title))
+  end
+end
+
+--- Records a place the helper opened while answering, as a dot in a branch row under the step
+--- the answer belongs to. Opening a file and then pointing at lines there is one place.
+local function record_place(walk, path, first, last, note)
+  local turn = walk.running
+  if not turn then
+    return
+  end
+  local branch = turn.branch and walk.branches[turn.branch]
+  if not branch then
+    table.insert(walk.branches, { parent = turn.card, places = {} })
+    turn.branch = #walk.branches
+    branch = walk.branches[turn.branch]
+  end
+  local newest = branch.places[#branch.places]
+  local same_place = newest and newest.path == path and (newest.note == nil or (first <= newest.last + 2 and last >= newest.first - 2))
+  if same_place then
+    newest.first, newest.last, newest.note = first, last, note or newest.note
+  else
+    table.insert(branch.places, { path = path, first = first, last = last, note = note })
+  end
+  walk.position = { branch = turn.branch, place = #branch.places }
+  layout.render_navigator(walk)
+end
+
+--- Shows a place the helper opened earlier: its lines and note in the code window, and the card
+--- of the step the question was asked from.
+local function show_place(walk, branch_number, place_number)
+  local branch = walk.branches[branch_number]
+  local place = branch and branch.places[place_number]
+  if not place then
+    return
+  end
+  local parent_step = tonumber(branch.parent:match(":(%d+)$"))
+  if parent_step and branch.parent:match("^section:") then
+    walk.index = parent_step
+  elseif parent_step then
+    walk.stop_index = parent_step
+  end
+  walk.leave_diff()
+  local buffer = show_file(walk, place.path)
+  clear_marks()
+  tools.highlight(buffer, walk.windows.after, place.first, place.last, place.note)
+  walk.position = { branch = branch_number, place = place_number }
+  local card = layout.card(walk, branch.parent)
+  set_code_bar(walk, card.title .. " → " .. vim.fn.fnamemodify(place.path, ":t") .. ":" .. place.first)
+  layout.show_card(walk, branch.parent)
+end
+
+--- What the steps row shows: the current mode's steps, which have an explanation, where the
+--- person is, and the branch rows of places reached from those steps.
+local function navigator_options(walk)
+  local options = { explained = {}, branches = {}, on_place = walk.position ~= nil }
+  local prefix
+  if walk.mode == "diff" and walk.sections then
+    options.steps, options.step, prefix = #walk.sections, walk.index, "section:"
+  elseif walk.stops and #walk.stops > 0 then
+    options.steps, options.step, prefix = #walk.stops, walk.stop_index, "tour:" .. walk.tour_number .. ":stop:"
+  else
+    options.steps, options.empty_text, prefix = 0, "Ask what to walk through", "tour:start"
+  end
+  for index = 1, options.steps do
+    local card = walk.chat.cards[prefix .. index]
+    for _, message in ipairs(card and card.messages or {}) do
+      options.explained[index] = options.explained[index] or message.who == "helper"
+    end
+  end
+  local shown = {}
+  for number, branch in ipairs(walk.branches) do
+    local parent = branch.parent:sub(1, #prefix) == prefix and tonumber(branch.parent:sub(#prefix + 1)) or nil
+    if parent or branch.parent == prefix then
+      local labels = {}
+      for _, place in ipairs(branch.places) do
+        table.insert(labels, vim.fn.fnamemodify(place.path, ":t") .. ":" .. place.first)
+      end
+      local current = walk.position and walk.position.branch == number and walk.position.place or nil
+      table.insert(shown, { number = number, parent = parent, places = labels, current = current })
+    end
+  end
+  for index = math.max(1, #shown - layout.most_branch_rows + 1), #shown do
+    table.insert(options.branches, shown[index])
+  end
+  return options
+end
+
+--- Goes where a dot in the steps leads: a step ({step = n}) or a place ({branch = n, place = n}).
+local function go_to(walk, target)
+  if target.branch then
+    show_place(walk, target.branch, target.place)
+    return
+  end
+  walk.line = 1
+  if walk.mode == "diff" and walk.sections and walk.sections[target.step] then
+    walk.index = target.step
+    show_section(walk)
+  elseif walk.stops and walk.stops[target.step] then
+    walk.stop_index = target.step
+    show_stop(walk)
   end
 end
 
@@ -354,6 +469,12 @@ local function on_done(walk, result)
   local card = turn and turn.card
   walk.running = nil
   layout.set_status(walk, nil, card)
+  if turn and turn.stopped then
+    layout.add(walk, "note", "stopped", card)
+    layout.finish(walk, card)
+    pump(walk)
+    return
+  end
   local failed = type(result) == "table" and (result.is_error == true or (result.subtype ~= nil and result.subtype ~= "success"))
   if failed then
     forget_asked(walk, turn)
@@ -449,6 +570,10 @@ end
 function M.previous()
   local walk = state.current
   if not walk then return end
+  if walk.position then
+    if walk.mode == "diff" then show_section(walk, true) else show_stop(walk, true) end
+    return
+  end
   if walk.line_mode and walk.line > 1 then
     walk.line = walk.line - 1
   elseif walk.mode == "diff" and walk.sections and walk.index > 1 then
@@ -501,6 +626,7 @@ function M.toggle_float()
   if not walk then return end
   walk.layout, walk.hidden = walk.layout == "float" and "side" or "float", false
   layout.show(walk)
+  set_code_bar(walk)
   save_settings(walk)
 end
 
@@ -510,7 +636,36 @@ function M.toggle_hidden()
   if not walk then return end
   walk.hidden = not walk.hidden
   layout.show(walk)
+  set_code_bar(walk)
   save_settings(walk)
+end
+
+--- Stops the helper's answer where it is; the conversation carries on.
+function M.stop_answer()
+  local walk = state.current
+  if not walk then return end
+  if not walk.running or not walk.helper or not walk.helper.alive() then
+    notify("The helper is not answering.")
+    return
+  end
+  walk.running.stopped = true
+  walk.helper.interrupt()
+  layout.set_status(walk, "stopping…", walk.running.card)
+end
+
+--- Goes where the dot at line and byte of the steps leads, then puts the cursor back in the code.
+function M.navigator_click(line, column)
+  local walk = state.current
+  if not walk then return end
+  for _, entry in ipairs(walk.chat.navigator_targets or {}) do
+    if entry.line == line and column >= entry.first and column <= entry.last then
+      go_to(walk, entry.target)
+      break
+    end
+  end
+  if vim.api.nvim_win_is_valid(walk.windows.after) then
+    vim.api.nvim_set_current_win(walk.windows.after)
+  end
 end
 
 --- Back to where the person was before the helper (or a jump) took them somewhere else.
@@ -584,6 +739,7 @@ local walk_keys = {
   ["\\l"] = M.toggle_lines,
   ["\\a"] = M.ask,
   ["\\b"] = M.back,
+  ["\\s"] = M.stop_answer,
   ["\\m"] = M.toggle_mode,
   ["\\f"] = M.toggle_float,
   ["\\h"] = M.toggle_hidden,
@@ -634,7 +790,16 @@ local function start_view(walk, mode)
   walk.remember_place = function()
     return { mode = walk.mode, index = walk.index, stop_index = walk.stop_index }
   end
-  walk.leave_diff = function() set_diff(walk, false) end
+  walk.leave_diff = function()
+    set_diff(walk, false)
+    if walk.windows.before and vim.api.nvim_win_is_valid(walk.windows.before) then
+      vim.api.nvim_win_close(walk.windows.before, true)
+    end
+    walk.windows.before = nil
+  end
+  walk.navigator_options = function() return navigator_options(walk) end
+  walk.record_place = function(path, first, last, note) record_place(walk, path, first, last, note) end
+  walk.navigate_at = M.navigator_click
   if mode == "diff" then
     ensure_before_window(walk)
   end
@@ -695,7 +860,7 @@ function M.open(mode, options)
   walk_counter = walk_counter + 1
   local root = diff.root(info.folder)
   local walk = { id = walk_counter, info = info, folder = root, root = root, back_stack = {},
-    options = options, session_id = new_session_id(), queue = {}, tour_text = "", tour_number = 0, range_mode = mode,
+    options = options, session_id = new_session_id(), queue = {}, tour_text = "", tour_number = 0, branches = {}, range_mode = mode,
     launched_alone = vim.env.TASKDECK_WALK_LAUNCHED == "1" }
   walk.work_folder = vim.fn.stdpath("state") .. "/taskdeck-walk/" .. walk.session_id
   if mode == "flow" then
@@ -776,7 +941,8 @@ end
 
 --- Clicks on the chat's button bar: previous, next, float or side, diff or normal, hide.
 _G.taskdeck_walk_click = function(button)
-  local actions = { M.previous, M.next, M.toggle_float, M.toggle_mode, M.toggle_hidden }
+  local actions = { M.previous, M.next, M.toggle_float, M.toggle_mode, M.toggle_hidden, M.toggle_lines, M.back, M.stop_answer,
+    M.toggle_hidden }
   local action = actions[button]
   if action then
     vim.schedule(action)

@@ -164,11 +164,18 @@ Each part of the code has its own card in the chat: its explanation and the ques
 asked there. Moving on shows the next part's card; going back shows the saved one, without
 asking again. The helper still remembers the whole walk, so you can refer to earlier parts.
 
+At the top of the chat, a row of dots shows every part (the one you are on is highlighted,
+with "3 of 12" beside it); click a dot to go there. When the helper opens another file to
+answer you, that place becomes a dot on a new row under the part you asked from, like a branch;
+click it to go back there. The buttons above the dots do the same as the keys, and when the
+chat is hidden, "Show chat" in the code's top bar brings it back.
+
 | Key | Does |
 | --- | --- |
 | `Tab` / `Shift-Tab` | next / previous part |
 | `\l` | line by line on or off |
 | `\a` | ask (type, then Enter; Esc goes back to the code) |
+| `\s` | stop the helper's answer |
 | `\b` | back after a jump |
 | `\m` | switch between the changes and how the code works |
 | `\f` | chat beside the code or floating |

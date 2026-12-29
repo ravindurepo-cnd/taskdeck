@@ -21,7 +21,7 @@ local function full_path(walk, path)
 end
 
 --- Opens path at line in the walkthrough's main code window, remembering where the person was
---- so back returns there.
+--- so back returns there, and records the place as a dot under the step it was asked from.
 local function open_file(walk, path, line)
   if vim.fn.filereadable(path) == 0 then
     error("not readable: " .. path)
@@ -37,8 +37,12 @@ local function open_file(walk, path, line)
   vim.bo[buffer].buflisted = true
   vim.api.nvim_win_set_buf(window, buffer)
   local last = vim.api.nvim_buf_line_count(buffer)
-  vim.api.nvim_win_set_cursor(window, { math.max(1, math.min(line or 1, last)), 0 })
+  local shown_line = math.max(1, math.min(line or 1, last))
+  vim.api.nvim_win_set_cursor(window, { shown_line, 0 })
   vim.api.nvim_win_call(window, function() vim.cmd("normal! zz") end)
+  if walk.record_place then
+    walk.record_place(path, shown_line, shown_line)
+  end
   return buffer, window
 end
 
@@ -66,22 +70,32 @@ end
 
 local handlers = {}
 
-function handlers.walk_show(walk, arguments)
-  local buffer, window = target(walk, arguments)
-  local last = vim.api.nvim_buf_line_count(buffer)
-  local first = math.max(1, math.min(tonumber(arguments.start_line) or 1, last))
-  local final = math.max(first, math.min(tonumber(arguments.end_line) or first, last))
+--- Highlights lines first to last of buffer with an optional note, clearing earlier highlights,
+--- and brings them into view in window when it shows buffer. Returns the lines used.
+function M.highlight(buffer, window, first, last, note)
+  local line_count = vim.api.nvim_buf_line_count(buffer)
+  first = math.max(1, math.min(tonumber(first) or 1, line_count))
+  local final = math.max(first, math.min(tonumber(last) or first, line_count))
   M.clear()
   for line = first, final do
     vim.api.nvim_buf_set_extmark(buffer, state.namespace, line - 1, 0, { line_hl_group = "TaskdeckWalkFocus", priority = 200 })
   end
-  if arguments.note and arguments.note ~= "" then
-    vim.api.nvim_buf_set_extmark(buffer, state.namespace, first - 1, 0, { virt_text = { { "  ← " .. arguments.note, "TaskdeckWalkNote" } },
+  if note and note ~= "" then
+    vim.api.nvim_buf_set_extmark(buffer, state.namespace, first - 1, 0, { virt_text = { { "  ← " .. note, "TaskdeckWalkNote" } },
       virt_text_pos = "eol" })
   end
   if window and vim.api.nvim_win_is_valid(window) and vim.api.nvim_win_get_buf(window) == buffer then
     vim.api.nvim_win_set_cursor(window, { first, 0 })
     vim.api.nvim_win_call(window, function() vim.cmd("normal! zz") end)
+  end
+  return first, final
+end
+
+function handlers.walk_show(walk, arguments)
+  local buffer, window = target(walk, arguments)
+  local first, final = M.highlight(buffer, window, arguments.start_line, arguments.end_line, arguments.note)
+  if arguments.side == "file" and walk.record_place then
+    walk.record_place(full_path(walk, arguments.path), first, final, arguments.note)
   end
   return string.format("Showing %s lines %d-%d.", arguments.side or "after", first, final)
 end

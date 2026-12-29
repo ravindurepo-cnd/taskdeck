@@ -50,7 +50,8 @@ function M.environment()
   return environment
 end
 
---- Starts the helper in its own folder (options.work_folder) and returns {send, stop, alive}.
+--- Starts the helper in its own folder (options.work_folder) and returns {send, stop, alive,
+--- interrupt}; interrupt ends the answer being written, keeping the conversation.
 --- handlers: text(delta), tool(name, input), done(result), session(id), failed(message); each
 --- runs on the main loop.
 function M.start(options, handlers)
@@ -67,7 +68,7 @@ function M.start(options, handlers)
     done = function(result) on_main("done", result) end,
     session = function(id) on_main("session", id) end,
   })
-  local stopping, alive, last_error = false, true, ""
+  local stopping, alive, last_error, interrupts = false, true, "", 0
   vim.fn.mkdir(options.work_folder, "p")
   local started, process = pcall(vim.system, M.command(options), {
     cwd = options.work_folder,
@@ -91,7 +92,7 @@ function M.start(options, handlers)
   end)
   if not started then
     on_main("failed", "The helper could not start: " .. tostring(process):gsub("^.-:%d+: ", "") .. ". " .. restart_hint)
-    return { send = function() end, stop = function() end, alive = function() return false end }
+    return { send = function() end, stop = function() end, alive = function() return false end, interrupt = function() end }
   end
   return {
     send = function(text)
@@ -105,6 +106,13 @@ function M.start(options, handlers)
       vim.defer_fn(function() pcall(process.kill, process, "sigterm") end, 1000)
     end,
     alive = function() return alive and not stopping end,
+    interrupt = function()
+      if alive then
+        interrupts = interrupts + 1
+        pcall(process.write, process, vim.json.encode({ type = "control_request", request_id = "stop-" .. interrupts,
+          request = { subtype = "interrupt" } }) .. "\n")
+      end
+    end,
   }
 end
 
