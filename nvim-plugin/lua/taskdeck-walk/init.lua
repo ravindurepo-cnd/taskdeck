@@ -433,16 +433,26 @@ local function go_to(walk, target)
   end
 end
 
---- Starts normal mode on a tour's stops; each stop's card is keyed by its code, so a stop seen
+--- Checks a tour's stops against the files and keys each stop's card by its code, so a stop seen
 --- before keeps its explanation.
-local function enter_normal(walk, stops)
-  for _, stop in ipairs(stops) do
-    local full = stop.path:sub(1, 1) == "/" and stop.path or (walk.root .. "/" .. stop.path)
-    local lines = vim.fn.filereadable(full) == 1 and vim.fn.readfile(full) or {}
-    stop.key = diff.lines_key("stop:", stop.path, vim.list_slice(lines, stop.start_line, stop.end_line))
-    walk.step_places[stop.key] = { path = full, first = stop.start_line, last = stop.end_line }
+local function prepare_stops(walk, stops)
+  local function full(path)
+    return path:sub(1, 1) == "/" and path or (walk.root .. "/" .. path)
   end
-  walk.mode, walk.stops, walk.stop_index, walk.line, walk.line_mode = "normal", stops, 1, 1, false
+  local checked = tour.validate(stops or {}, function(path) return vim.fn.filereadable(full(path)) == 1 end,
+    function(path) return #vim.fn.readfile(full(path)) end)
+  for _, stop in ipairs(checked) do
+    local lines = vim.fn.readfile(full(stop.path))
+    stop.key = diff.lines_key("stop:", stop.path, vim.list_slice(lines, stop.start_line, stop.end_line))
+    walk.step_places[stop.key] = { path = full(stop.path), first = stop.start_line, last = stop.end_line }
+  end
+  return checked
+end
+
+--- Starts normal mode on a tour's stops.
+local function enter_normal(walk, stops)
+  walk.stops = prepare_stops(walk, stops)
+  walk.mode, walk.stop_index, walk.line, walk.line_mode = "normal", 1, 1, false
   show_stop(walk)
 end
 
@@ -651,12 +661,11 @@ end
 function M.toggle_mode()
   local walk = state.current
   if not walk then return end
-  if walk.mode == "diff" then
-    local section = walk.sections[walk.index]
-    local first = math.max(section.new_start, 1)
-    local last = first + math.max(section.new_count, 1) - 1
-    request_tour(walk, string.format("start from %s lines %d-%d.", section.path, first, last),
-      { path = section.path, start_line = first, end_line = last, title = "here" })
+  if walk.mode == "diff" and walk.stops and #walk.stops > 0 then
+    walk.mode, walk.line, walk.line_mode = "normal", 1, false
+    show_stop(walk)
+  elseif walk.mode == "diff" then
+    M.new_tour()
   elseif walk.sections and #walk.sections > 0 then
     walk.mode, walk.line, walk.line_mode = "diff", 1, false
     show_section(walk, true)
@@ -664,6 +673,27 @@ function M.toggle_mode()
     notify("Pick a range to compare.")
     pick(walk.options)
   end
+end
+
+--- Plans a new tour of how the code works, starting from where the person is; the old tour's
+--- explanations stay saved for stops that come up again.
+function M.new_tour()
+  local walk = state.current
+  if not walk then return end
+  local place
+  if walk.mode == "diff" and walk.sections and walk.sections[walk.index] then
+    local section = walk.sections[walk.index]
+    local first = math.max(section.new_start, 1)
+    place = { path = section.path, start_line = first, end_line = first + math.max(section.new_count, 1) - 1, title = "here" }
+  elseif walk.stops and walk.stops[walk.stop_index] then
+    local stop = walk.stops[walk.stop_index]
+    place = { path = stop.path, start_line = stop.start_line, end_line = stop.end_line, title = stop.title }
+  end
+  if not place then
+    notify("Ask in the chat what to walk through.")
+    return
+  end
+  request_tour(walk, string.format("start from %s lines %d-%d.", place.path, place.start_line, place.end_line), place)
 end
 
 --- The chat beside the code, or floating at the right edge.
@@ -810,6 +840,7 @@ local walk_keys = {
   ["\\b"] = M.back,
   ["\\s"] = M.stop_answer,
   ["\\r"] = M.redo,
+  ["\\t"] = M.new_tour,
   ["\\m"] = M.toggle_mode,
   ["\\f"] = M.toggle_float,
   ["\\h"] = M.toggle_hidden,
@@ -944,13 +975,8 @@ function M.open(mode, options)
   walk.work_folder = walk.work_folder or (vim.fn.stdpath("state") .. "/taskdeck-walk/" .. walk.session_id)
   if mode == "flow" then
     start_view(walk, "normal")
-    local stops = tour.validate(walk.saved_tour or {}, function(path)
-      return vim.fn.filereadable(path:sub(1, 1) == "/" and path or (walk.root .. "/" .. path)) == 1
-    end, function(path)
-      return #vim.fn.readfile(path:sub(1, 1) == "/" and path or (walk.root .. "/" .. path))
-    end)
-    if #stops > 0 then
-      enter_normal(walk, stops)
+    if walk.saved_tour and #walk.saved_tour > 0 then
+      enter_normal(walk, walk.saved_tour)
     end
     return
   end
@@ -979,6 +1005,7 @@ function M.open(mode, options)
     end
   end
   walk.from, walk.sections = from, found
+  walk.stops, walk.stop_index = prepare_stops(walk, walk.saved_tour), 1
   start_view(walk, "diff")
 end
 

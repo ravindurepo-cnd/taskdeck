@@ -213,6 +213,58 @@ return {
     assert(stops and stops[1] and stops[1].title == "start", vim.inspect(stops))
     assert(#messages == 0 and count_answers(text) == 1, vim.inspect(messages) .. "\n" .. text)
   end,
+  ["switching back to normal shows the same tour at once"] = function()
+    vim.env.FAKE_CLAUDE_TOUR = "1"
+    local _, log = open("commit")
+    wait_for_answers(log, 1)
+    walk.toggle_mode()
+    local toured = vim.wait(5000, function() return state.current.mode == "normal" end)
+    wait_for_answers(log, 3)
+    walk.toggle_mode()
+    local back_in_diff = state.current.mode == "diff"
+    walk.toggle_mode()
+    local instantly = state.current.mode == "normal"
+    vim.wait(700)
+    vim.env.FAKE_CLAUDE_TOUR = nil
+    local tours = vim.tbl_filter(function(message) return message:find("Plan a tour", 1, true) ~= nil end, sent_messages(log))
+    close_all()
+    assert(toured and back_in_diff and instantly, tostring(toured) .. " " .. tostring(back_in_diff) .. " " .. tostring(instantly))
+    assert(#tours == 1, vim.inspect(tours))
+  end,
+  ["a saved tour is ready when the changes are opened again"] = function()
+    local save_file = vim.fn.tempname()
+    vim.env.FAKE_CLAUDE_TOUR = "1"
+    local folder, first_log = open("commit", { save_file = save_file })
+    wait_for_answers(first_log, 1)
+    walk.toggle_mode()
+    vim.wait(5000, function() return state.current.mode == "normal" end)
+    wait_for_answers(first_log, 3)
+    close_all()
+    local _, second_log = open("commit", { folder = folder, save_file = save_file })
+    walk.toggle_mode()
+    local instantly = state.current.mode == "normal" and state.current.stops[1].title == "start"
+    vim.wait(700)
+    vim.env.FAKE_CLAUDE_TOUR = nil
+    local tours = vim.tbl_filter(function(message) return message:find("Plan a tour", 1, true) ~= nil end, sent_messages(second_log))
+    close_all()
+    assert(instantly and #tours == 0, tostring(instantly) .. " " .. vim.inspect(tours))
+  end,
+  ["a new tour can be asked for"] = function()
+    vim.env.FAKE_CLAUDE_TOUR = "1"
+    local _, log = open("commit")
+    wait_for_answers(log, 1)
+    walk.toggle_mode()
+    vim.wait(5000, function() return state.current.mode == "normal" end)
+    wait_for_answers(log, 3)
+    walk.new_tour()
+    vim.wait(3000, function()
+      return #vim.tbl_filter(function(message) return message:find("Plan a tour", 1, true) ~= nil end, sent_messages(log)) == 2
+    end)
+    vim.env.FAKE_CLAUDE_TOUR = nil
+    local tours = vim.tbl_filter(function(message) return message:find("Plan a tour", 1, true) ~= nil end, sent_messages(log))
+    close_all()
+    assert(#tours == 2, vim.inspect(tours))
+  end,
   ["redo explains the part again"] = function()
     local _, log = open("commit")
     wait_for_answers(log, 1)

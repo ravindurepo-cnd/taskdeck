@@ -23,7 +23,7 @@ func newTestApp(t *testing.T) *App {
 		t.Fatal(err)
 	}
 	fake := &runnertest.Fake{}
-	return &App{
+	application := &App{
 		Home:               home,
 		Config:             config.Defaults(),
 		Store:              store.New(home),
@@ -37,6 +37,8 @@ func newTestApp(t *testing.T) *App {
 		SpawnBrief:       func(string) error { return nil },
 		Now:              func() time.Time { return testNow },
 	}
+	t.Cleanup(application.WaitForSnapshots)
+	return application
 }
 
 // fakeRunnerOf returns the fake behind newTestApp's runner.

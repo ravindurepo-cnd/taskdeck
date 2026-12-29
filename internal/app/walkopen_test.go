@@ -49,3 +49,51 @@ func TestOpenWalkInOrca(t *testing.T) {
 		t.Errorf("worktree %q, title %q, command %q", worktree, title, command)
 	}
 }
+
+func TestOpenWalkGoesBackToAnOpenWalkthrough(t *testing.T) {
+	application := newTestApp(t)
+	server := newFakeTmuxServer()
+	answerOrcaAndTmux(application, server, false, "")
+	task, _ := codeTaskWithMainChat(t, application, false, nil)
+	application.Here = store.SurfaceTmux
+	if _, err := application.OpenWalk(context.Background(), task.ID, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	opened := len(fakeRunnerOf(application).Commands())
+	message, err := application.OpenWalk(context.Background(), task.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var later []string
+	for _, command := range fakeRunnerOf(application).Commands()[opened:] {
+		later = append(later, command.String())
+	}
+	joined := strings.Join(later, "\n")
+	if strings.Contains(joined, "new-window") || !strings.Contains(joined, "select-window") {
+		t.Errorf("second open ran:\n%s", joined)
+	}
+	if message != "back to the walkthrough of Track 860" {
+		t.Errorf("message = %q", message)
+	}
+}
+
+func TestOpenWalkInOrcaGoesBackToItsTerminal(t *testing.T) {
+	application := newTestApp(t)
+	task, folder := codeTaskWithMainChat(t, application, false, nil)
+	answerOrcaAndTmux(application, newFakeTmuxServer(), true,
+		`{"ok":true,"result":{"terminals":[{"handle":"term_walk","title":"⌕ Track 860","worktreePath":"`+folder+`"}]}}`)
+	application.Here = store.SurfaceOrca
+	message, err := application.OpenWalk(context.Background(), task.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, created := fakeRunnerOf(application).Find("orca terminal create"); created {
+		t.Error("a second walkthrough terminal was made")
+	}
+	if switched, found := fakeRunnerOf(application).Find("orca terminal switch"); !found || !strings.Contains(switched.String(), "term_walk") {
+		t.Errorf("commands = %v", fakeRunnerOf(application).CommandLines())
+	}
+	if message != "back to the walkthrough of Track 860" {
+		t.Errorf("message = %q", message)
+	}
+}

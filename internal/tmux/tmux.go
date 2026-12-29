@@ -23,6 +23,7 @@ const (
 	HomeOption      = "@taskdeck_home"
 	AssistantOption = "@taskdeck_assistant"
 	ChatOption      = "@taskdeck_chat"
+	WalkOption      = "@taskdeck_walk"
 )
 
 // windowNameLimit keeps long task titles from crowding the status bar.
@@ -44,6 +45,8 @@ type WindowSpec struct {
 	Kind    string
 	Dir     string
 	Command []string
+	// Walk names the walkthrough a window shows ("<task>/<chat>"), so it can be found again.
+	Walk string
 }
 
 // IsInsideServer reports whether this process runs inside the tmux server named socket: the
@@ -106,6 +109,7 @@ type window struct {
 	name   string
 	taskID string
 	chatID string
+	walk   string
 	isHome bool
 }
 
@@ -114,7 +118,7 @@ func (client Client) listWindows(ctx context.Context) ([]window, error) {
 		return nil, nil
 	}
 	output, err := client.run(ctx, "list-windows", "-t", client.sessionTarget(),
-		"-F", "#{window_id}\t#{window_name}\t#{"+TaskOption+"}\t#{"+HomeOption+"}\t#{"+ChatOption+"}")
+		"-F", "#{window_id}\t#{window_name}\t#{"+TaskOption+"}\t#{"+HomeOption+"}\t#{"+ChatOption+"}\t#{"+WalkOption+"}")
 	if err != nil {
 		return nil, err
 	}
@@ -124,11 +128,11 @@ func (client Client) listWindows(ctx context.Context) ([]window, error) {
 		if len(fields) < 2 || fields[0] == "" {
 			continue
 		}
-		for len(fields) < 5 {
+		for len(fields) < 6 {
 			fields = append(fields, "")
 		}
 		windows = append(windows, window{id: fields[0], name: fields[1], taskID: fields[2],
-			isHome: fields[3] == "1", chatID: fields[4]})
+			isHome: fields[3] == "1", chatID: fields[4], walk: fields[5]})
 	}
 	return windows, nil
 }
@@ -142,6 +146,21 @@ func (client Client) FindWindow(ctx context.Context, taskID string) (string, boo
 	}
 	for _, candidate := range windows {
 		if candidate.taskID == taskID || candidate.name == taskID {
+			return candidate.id, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// FindWalkWindow returns the id of the window showing the walkthrough named walk, when one is
+// open.
+func (client Client) FindWalkWindow(ctx context.Context, walk string) (string, bool, error) {
+	windows, err := client.listWindows(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	for _, candidate := range windows {
+		if walk != "" && candidate.walk == walk {
 			return candidate.id, true, nil
 		}
 	}
@@ -215,6 +234,9 @@ func (client Client) OpenWindow(ctx context.Context, spec WindowSpec) (string, e
 	if spec.ChatID != "" {
 		options[ChatOption] = spec.ChatID
 	}
+	if spec.Walk != "" {
+		options[WalkOption] = spec.Walk
+	}
 	return windowID, client.tagWindow(ctx, windowID, options)
 }
 
@@ -233,7 +255,7 @@ func (client Client) tagWindow(ctx context.Context, windowID string, options map
 	if !strings.HasPrefix(windowID, "@") {
 		return errors.New("tmux did not report the new window's id")
 	}
-	for _, name := range []string{TaskOption, KindOption, HomeOption, ChatOption} {
+	for _, name := range []string{TaskOption, KindOption, HomeOption, ChatOption, WalkOption} {
 		value, ok := options[name]
 		if !ok {
 			continue

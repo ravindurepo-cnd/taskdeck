@@ -144,7 +144,8 @@ func (app *App) walkBase(ctx context.Context, task store.Task, folder string) st
 
 // WalkCommand is Neovim opened on the caller's chat folder with the walkthrough plugin from
 // pluginDirectory, starting in mode (the picker when mode is ""). TASKDECK_WALK_LAUNCHED tells
-// the plugin this Neovim is only for the walkthrough, so closing it quits Neovim. The plugin is loaded by a -c
+// the plugin this Neovim is only for the walkthrough, so closing it quits Neovim. A file another
+// Neovim has open is shown without the swap-file question (shortmess A): a walkthrough reads. The plugin is loaded by a -c
 // command, after the person's config: plugin managers such as lazy.nvim reset the runtime path
 // during startup, which would drop a folder added earlier.
 func (app *App) WalkCommand(caller Caller, mode, pluginDirectory string) (WalkLaunch, error) {
@@ -158,7 +159,8 @@ func (app *App) WalkCommand(caller Caller, mode, pluginDirectory string) (WalkLa
 	}
 	return WalkLaunch{
 		Directory: valueOr(caller.Chat.Directory, caller.Task.WorkDir()),
-		Command:   []string{"nvim", "--cmd", noDebugBridge, "-c", loadWalkPlugin(pluginDirectory), "-c", start},
+		Command: []string{"nvim", "--cmd", noDebugBridge, "--cmd", "set shortmess+=A", "-c", loadWalkPlugin(pluginDirectory),
+			"-c", start},
 		Environment: []string{"TASKDECK_WALK_LAUNCHED=1", "TASKDECK_WALK_TASK=" + caller.Task.ID, "TASKDECK_WALK_CHAT=" + caller.Chat.ID,
 			"TASKDECK_WALK_TASKDECK=" + taskdeckProgram, "TASKDECK_WALK_CLAUDE=" + app.claudePath()},
 	}, nil
@@ -205,9 +207,10 @@ func InstallWalkPlugin(files fs.FS, taskdeckHome string) (string, error) {
 // task's own chat windows never finds a walkthrough.
 const walkWindowKind = "walk"
 
-// OpenWalk opens a walkthrough of a chat's folder (chatID "" is the task's main chat) where the
+// OpenWalk shows the walkthrough of a chat's folder (chatID "" is the task's main chat) where the
 // person is: an Orca terminal in Orca, else a window of taskdeck's tmux session, running
-// `taskdeck walk` for that chat.
+// `taskdeck walk` for that chat. A walkthrough of that chat already open is brought back
+// instead of starting another.
 func (app *App) OpenWalk(ctx context.Context, taskID, chatID string) (string, error) {
 	caller, err := app.CallerFor(taskID, chatID)
 	if err != nil {
@@ -223,20 +226,33 @@ func (app *App) OpenWalk(ctx context.Context, taskID, chatID string) (string, er
 	}
 	command := []string{program, "walk", "--task", caller.Task.ID, "--chat", caller.Chat.ID}
 	title := "⌕ " + caller.Task.Title
+	back := "back to the walkthrough of " + caller.Task.Title
 	if app.chosenSurface(ctx).Name() == store.SurfaceOrca {
 		home, found := app.orcaHomeFor(ctx, folder)
 		if !found {
 			return "", errors.New("Orca has no workspace for " + folder + "; add the folder to Orca, or walk through from the terminal home")
+		}
+		if terminals, err := app.Orca.Terminals(ctx, home); err == nil {
+			for _, terminal := range terminals {
+				if terminal.Title == title {
+					return back, app.Orca.SwitchTo(ctx, terminal.Handle)
+				}
+			}
 		}
 		if _, err := app.Orca.CreateTerminal(ctx, home, title, orca.InFolder(folder, command), true); err != nil {
 			return "", err
 		}
 		return "walking through " + caller.Task.Title, nil
 	}
+	walk := caller.Task.ID + "/" + caller.Chat.ID
+	if windowID, found, _ := app.Tmux.FindWalkWindow(ctx, walk); found {
+		return back, app.Tmux.Select(ctx, windowID)
+	}
 	if err := app.PrepareWorkspace(ctx); err != nil {
 		return "", err
 	}
-	windowID, err := app.Tmux.OpenWindow(ctx, tmux.WindowSpec{Title: title, Kind: walkWindowKind, Dir: folder, Command: command})
+	windowID, err := app.Tmux.OpenWindow(ctx, tmux.WindowSpec{Title: title, Kind: walkWindowKind, Dir: folder, Command: command,
+		Walk: walk})
 	if err != nil {
 		return "", err
 	}

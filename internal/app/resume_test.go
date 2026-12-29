@@ -29,6 +29,7 @@ type fakeTaggedWindow struct {
 	id     string
 	taskID string
 	chatID string
+	walk   string
 }
 
 func newFakeTmuxServer() *fakeTmuxServer {
@@ -59,7 +60,7 @@ func (server *fakeTmuxServer) respond(command runner.Command) (string, error) {
 		var lines []string
 		listed := map[string]bool{}
 		for _, window := range server.tagged {
-			lines = append(lines, window.id+"\tTitle\t"+window.taskID+"\t\t"+window.chatID)
+			lines = append(lines, window.id+"\tTitle\t"+window.taskID+"\t\t"+window.chatID+"\t"+window.walk)
 			listed[window.id] = true
 		}
 		for taskID, windowID := range server.windows {
@@ -82,6 +83,9 @@ func (server *fakeTmuxServer) respond(command runner.Command) (string, error) {
 		}
 		if len(arguments) == 5 && arguments[3] == "@taskdeck_chat" {
 			server.taggedWindow(arguments[2]).chatID = arguments[4]
+		}
+		if len(arguments) == 5 && arguments[3] == "@taskdeck_walk" {
+			server.taggedWindow(arguments[2]).walk = arguments[4]
 		}
 	}
 	return "", nil

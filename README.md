@@ -149,14 +149,18 @@ Orca's status bar.
 
 Press `w` on a code task or chat (the home screen or the Orca panel), or from inside a chat
 press Ctrl-b then `W` or click "⌕ Walk" in the status bar. Neovim opens on that chat's folder
-with a helper beside the code. Pick what to look at:
+with a helper beside the code. Pressing it again (say after Ctrl-b `h` to go home) goes back to
+the walkthrough that is already open. Pick what to look at:
 
 1. What the agent changed in its last turn
 2. Everything on this ticket (since the branch started)
 3. Changes since the last commit
 4. How the code works (no diff; the helper plans a short tour)
 
-The old and new code sit side by side. The helper explains each part in a few short sentences
+The changes view steps through only what changed; "how the code works" is a tour the helper
+plans of the code's flow, which may include code that did not change. The tour is kept, so
+switching between the two is instant; `\t` plans a new one. The old and new code sit side by
+side. The helper explains each part in a few short sentences
 and points at the lines. Ask it anything in the chat box, such as "where is this called from?";
 it searches, jumps there, and `\b` brings you back. The helper only reads; it never changes
 files.
@@ -184,6 +188,7 @@ parts of the selected chat are explained.
 | `\a` | ask (type, then Enter; Esc goes back to the code) |
 | `\s` | stop the helper's answer |
 | `\r` | explain this part again |
+| `\t` | plan a new tour of how the code works |
 | `\b` | back after a jump |
 | `\m` | switch between the changes and how the code works |
 | `\f` | chat beside the code or floating |

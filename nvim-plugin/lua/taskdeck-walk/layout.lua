@@ -6,7 +6,7 @@ local navigator = require("taskdeck-walk.navigator")
 local M = {}
 
 M.keys_footer = "Keys: Tab next · Shift-Tab previous · \\l line by line · \\a ask · \\s stop · \\r redo · " ..
-  "\\b back · \\m diff or normal · \\f float or side · \\h hide chat · \\q close"
+  "\\b back · \\m diff or normal · \\t new tour · \\f float or side · \\h hide chat · \\q close"
 
 --- The input's top line: what Enter and Esc do there.
 M.input_hint = " ⏎ send · Esc back to the code"

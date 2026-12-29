@@ -61,6 +61,7 @@ func TestWalkCommandKeepsTheDebugBridgeOut(t *testing.T) {
 	joined := strings.Join(launch.Command, "\n")
 	if launch.Directory != folder || launch.Command[0] != "nvim" ||
 		!strings.Contains(joined, "lua package.preload['claude-dap'] = function() return { setup = function() end } end") ||
+		!strings.Contains(joined, "set shortmess+=A") ||
 		!strings.Contains(joined, "vim.opt.rtp:prepend([==[/plugins/taskdeck walk]==])") ||
 		!strings.Contains(joined, "dofile([==[/plugins/taskdeck walk]==] .. '/plugin/taskdeck-walk.lua')") ||
 		launch.Command[len(launch.Command)-1] != "TaskdeckWalk ticket" {
