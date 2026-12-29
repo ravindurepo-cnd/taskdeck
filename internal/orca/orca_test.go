@@ -218,3 +218,96 @@ func TestInFolderStartsTheCommandInTheFolder(t *testing.T) {
 		t.Errorf("InFolder = %q", got)
 	}
 }
+
+func TestLaunchAgentReadsAChat(t *testing.T) {
+	client, fake := clientAnswering(`{"ok":true,"result":{"outcome":{"kind":"structured","sessionId":"8c06","handle":"structured-agent-session-8c06","tabId":"structured-agent-session-8c06"},"worktreeId":"r::/w"}}`, nil)
+	launched, err := client.LaunchAgent(context.Background(), LaunchRequest{Agent: "claude", WorktreePath: "/w", Prompt: "go", Focus: true})
+	if err != nil || launched.Kind != "chat" || launched.SessionID != "8c06" || launched.TabID != "structured-agent-session-8c06" {
+		t.Errorf("launched = %+v, err = %v", launched, err)
+	}
+	if got := strings.Join(lastArguments(t, fake), " "); got != "agent launch --agent claude --worktree path:/w --prompt go --focus --json" {
+		t.Errorf("arguments = %q", got)
+	}
+}
+
+func TestLaunchAgentReadsATerminal(t *testing.T) {
+	client, _ := clientAnswering(`{"ok":true,"result":{"outcome":{"kind":"terminal","handle":"term_fc","paneKey":"a8a8:308a"}}}`, nil)
+	launched, err := client.LaunchAgent(context.Background(), LaunchRequest{Agent: "claude", WorktreePath: "/w"})
+	if err != nil || launched.Kind != "terminal" || launched.Handle != "term_fc" || launched.PaneKey != "a8a8:308a" || launched.SessionID != "" {
+		t.Errorf("launched = %+v, err = %v", launched, err)
+	}
+}
+
+func TestAgentsListsChatsAndTerminals(t *testing.T) {
+	client, fake := clientAnswering(`{"ok":true,"result":{"agents":[{"orcaSessionId":"8c06","kind":"chat","agent":"claude","state":"done","worktreeId":"r::/w","paneKey":"structured-agent-session-8c06:6f35","title":"Greeting"},{"orcaSessionId":null,"kind":"terminal","agent":"claude","state":"working","worktreeId":"r::/w","paneKey":"a8a8:308a","title":"route"}]}}`, nil)
+	sessions, err := client.Agents(context.Background(), "/w")
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("sessions = %+v, err = %v", sessions, err)
+	}
+	if sessions[0] != (AgentSession{SessionID: "8c06", Kind: "chat", Agent: "claude", State: "done", PaneKey: "structured-agent-session-8c06:6f35", Title: "Greeting", WorktreePath: "/w"}) {
+		t.Errorf("chat = %+v", sessions[0])
+	}
+	if sessions[1].SessionID != "" || sessions[1].Kind != "terminal" || sessions[1].State != "working" {
+		t.Errorf("terminal = %+v", sessions[1])
+	}
+	if got := strings.Join(lastArguments(t, fake), " "); got != "agent list --worktree path:/w --json" {
+		t.Errorf("arguments = %q", got)
+	}
+}
+
+func TestAgentPlacesIsEmptyWhenClosed(t *testing.T) {
+	client, fake := clientAnswering(`{"ok":true,"result":{"orcaSessionId":"8c06","kind":"chat","places":[]}}`, nil)
+	places, err := client.AgentPlaces(context.Background(), "8c06")
+	if err != nil || len(places) != 0 {
+		t.Errorf("places = %+v, err = %v", places, err)
+	}
+	if got := strings.Join(lastArguments(t, fake), " "); got != "agent show orca_session_id:8c06 --json" {
+		t.Errorf("arguments = %q", got)
+	}
+	open, _ := clientAnswering(`{"ok":true,"result":{"places":[{"orcaSessionId":"8c06","kind":"chat","state":"done","worktreeId":"r::/w","paneKey":"structured-agent-session-8c06:6f35"}]}}`, nil)
+	if places, _ := open.AgentPlaces(context.Background(), "8c06"); len(places) != 1 || places[0].Kind != "chat" || places[0].WorktreePath != "/w" {
+		t.Errorf("open places = %+v", places)
+	}
+}
+
+func TestTerminalsCarryPaneKeys(t *testing.T) {
+	client, _ := clientAnswering(`{"ok":true,"result":{"terminals":[{"handle":"term_1","tabId":"tab-a","leafId":"leaf-b","worktreePath":"/w","title":"✳ main"}]}}`, nil)
+	terminals, err := client.Terminals(context.Background(), "/w")
+	if err != nil || len(terminals) != 1 || terminals[0].PaneKey != "tab-a:leaf-b" || terminals[0].TabID != "tab-a" {
+		t.Errorf("terminals = %+v, err = %v", terminals, err)
+	}
+	created, _ := clientAnswering(`{"ok":true,"result":{"terminal":{"handle":"term_2","paneKey":"tab-c:leaf-d"}}}`, nil)
+	if terminal, _ := created.CreateTerminal(context.Background(), "/w", "t", []string{"x"}, false); terminal.PaneKey != "tab-c:leaf-d" || terminal.TabID != "tab-c" {
+		t.Errorf("created = %+v", terminal)
+	}
+}
+
+func TestCloseTabAndRemoveWorktreeArguments(t *testing.T) {
+	client, fake := clientAnswering(`{"ok":true,"result":{}}`, nil)
+	_ = client.CloseTab(context.Background(), "term_1")
+	if got := strings.Join(lastArguments(t, fake), " "); got != "terminal close --terminal term_1 --tab --json" {
+		t.Errorf("close tab = %q", got)
+	}
+	_ = client.RemoveWorktree(context.Background(), "/w", false)
+	if got := strings.Join(lastArguments(t, fake), " "); got != "worktree rm --worktree path:/w --delete-branch --json" {
+		t.Errorf("remove = %q", got)
+	}
+	_ = client.RemoveWorktree(context.Background(), "/w", true)
+	if got := strings.Join(lastArguments(t, fake), " "); got != "worktree rm --worktree path:/w --force --delete-branch --json" {
+		t.Errorf("force remove = %q", got)
+	}
+	_ = client.ActivateWorktree(context.Background(), "/w")
+	if got := strings.Join(lastArguments(t, fake), " "); got != "worktree activate --worktree path:/w --json" {
+		t.Errorf("activate = %q", got)
+	}
+}
+
+func TestAddFolderArguments(t *testing.T) {
+	client, fake := clientAnswering(`{"ok":true,"result":{}}`, nil)
+	if err := client.AddFolder(context.Background(), "/home/.taskdeck"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(lastArguments(t, fake), " "); got != "repo add --path /home/.taskdeck --kind folder --json" {
+		t.Errorf("add folder = %q", got)
+	}
+}

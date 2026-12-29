@@ -59,6 +59,41 @@ type Terminal struct {
 	WorktreePath  string
 	AgentIdentity string
 	Connected     bool
+	// PaneKey ("<tab>:<pane>") and TabID last across Orca restarts, unlike the handle.
+	PaneKey string
+	TabID   string
+}
+
+// AgentSession is a chat or terminal agent Orca lists, by Orca's own session id (not Claude's).
+// Kind is "chat" (Orca's chat view) or "terminal"; State is working, blocked, waiting or done.
+// A terminal agent has no session id until it first reports to Orca.
+type AgentSession struct {
+	SessionID    string
+	Kind         string
+	Agent        string
+	State        string
+	PaneKey      string
+	Title        string
+	WorktreePath string
+}
+
+// LaunchRequest starts an agent in a workspace, as a chat or a terminal per the person's
+// setting; Focus switches Orca to it.
+type LaunchRequest struct {
+	Agent        string
+	WorktreePath string
+	Prompt       string
+	Focus        bool
+}
+
+// Launched is where a launched agent went: a chat (SessionID, TabID) or a terminal (Handle,
+// PaneKey).
+type Launched struct {
+	Kind      string
+	SessionID string
+	Handle    string
+	PaneKey   string
+	TabID     string
 }
 
 type reply struct {
@@ -283,10 +318,146 @@ type terminalJSON struct {
 	WorktreePath  string `json:"worktreePath"`
 	AgentIdentity string `json:"agentIdentity"`
 	Connected     bool   `json:"connected"`
+	TabID         string `json:"tabId"`
+	LeafID        string `json:"leafId"`
+	PaneKey       string `json:"paneKey"`
 }
 
 func (raw terminalJSON) terminal() Terminal {
-	return Terminal(raw)
+	terminal := Terminal{Handle: raw.Handle, Title: raw.Title, WorktreePath: raw.WorktreePath, AgentIdentity: raw.AgentIdentity,
+		Connected: raw.Connected, PaneKey: raw.PaneKey, TabID: raw.TabID}
+	if terminal.PaneKey == "" && raw.TabID != "" && raw.LeafID != "" {
+		terminal.PaneKey = raw.TabID + ":" + raw.LeafID
+	}
+	if terminal.TabID == "" {
+		terminal.TabID, _, _ = strings.Cut(terminal.PaneKey, ":")
+	}
+	return terminal
+}
+
+type agentSessionJSON struct {
+	OrcaSessionID *string `json:"orcaSessionId"`
+	Kind          string  `json:"kind"`
+	Agent         string  `json:"agent"`
+	State         string  `json:"state"`
+	WorktreeID    string  `json:"worktreeId"`
+	PaneKey       string  `json:"paneKey"`
+	Title         string  `json:"title"`
+}
+
+func (raw agentSessionJSON) session() AgentSession {
+	session := AgentSession{Kind: raw.Kind, Agent: raw.Agent, State: raw.State, PaneKey: raw.PaneKey, Title: raw.Title}
+	if raw.OrcaSessionID != nil {
+		session.SessionID = *raw.OrcaSessionID
+	}
+	if _, path, found := strings.Cut(raw.WorktreeID, "::"); found {
+		session.WorktreePath = path
+	}
+	return session
+}
+
+// LaunchAgent starts an agent in the workspace at the request's folder, as a chat or a terminal
+// per the person's Chat | CLI setting.
+func (client Client) LaunchAgent(ctx context.Context, request LaunchRequest) (Launched, error) {
+	arguments := []string{"agent", "launch", "--agent", request.Agent, "--worktree", "path:" + request.WorktreePath}
+	if request.Prompt != "" {
+		arguments = append(arguments, "--prompt", request.Prompt)
+	}
+	if request.Focus {
+		arguments = append(arguments, "--focus")
+	}
+	result, err := client.call(ctx, append(arguments, "--json")...)
+	if err != nil {
+		return Launched{}, err
+	}
+	var launch struct {
+		Outcome struct {
+			Kind      string `json:"kind"`
+			SessionID string `json:"sessionId"`
+			Handle    string `json:"handle"`
+			PaneKey   string `json:"paneKey"`
+			TabID     string `json:"tabId"`
+		} `json:"outcome"`
+	}
+	if err := json.Unmarshal(result, &launch); err != nil {
+		return Launched{}, fmt.Errorf("orca agent launch: %w", err)
+	}
+	outcome := launch.Outcome
+	launched := Launched{Kind: outcome.Kind, SessionID: outcome.SessionID, Handle: outcome.Handle, PaneKey: outcome.PaneKey,
+		TabID: outcome.TabID}
+	if launched.Kind == "structured" {
+		launched.Kind = "chat"
+	} else {
+		launched.TabID, _, _ = strings.Cut(launched.PaneKey, ":")
+	}
+	return launched, nil
+}
+
+// Agents lists the chats and terminal agents in the workspace at worktreePath.
+func (client Client) Agents(ctx context.Context, worktreePath string) ([]AgentSession, error) {
+	result, err := client.call(ctx, "agent", "list", "--worktree", "path:"+worktreePath, "--json")
+	if err != nil {
+		return nil, err
+	}
+	var listing struct {
+		Agents []agentSessionJSON `json:"agents"`
+	}
+	if err := json.Unmarshal(result, &listing); err != nil {
+		return nil, fmt.Errorf("orca agent list: %w", err)
+	}
+	sessions := make([]AgentSession, 0, len(listing.Agents))
+	for _, raw := range listing.Agents {
+		sessions = append(sessions, raw.session())
+	}
+	return sessions, nil
+}
+
+// AgentPlaces lists where the agent with Orca session id sessionID is open; none when closed.
+func (client Client) AgentPlaces(ctx context.Context, sessionID string) ([]AgentSession, error) {
+	result, err := client.call(ctx, "agent", "show", "orca_session_id:"+sessionID, "--json")
+	if err != nil {
+		return nil, err
+	}
+	var shown struct {
+		Places []agentSessionJSON `json:"places"`
+	}
+	if err := json.Unmarshal(result, &shown); err != nil {
+		return nil, fmt.Errorf("orca agent show: %w", err)
+	}
+	places := make([]AgentSession, 0, len(shown.Places))
+	for _, raw := range shown.Places {
+		places = append(places, raw.session())
+	}
+	return places, nil
+}
+
+// CloseTab closes a terminal's whole tab, stopping what runs in it.
+func (client Client) CloseTab(ctx context.Context, handle string) error {
+	_, err := client.call(ctx, "terminal", "close", "--terminal", handle, "--tab", "--json")
+	return err
+}
+
+// RemoveWorktree removes the Orca worktree at path and deletes its branch when Orca proves it
+// merged; force also discards uncommitted and untracked files.
+func (client Client) RemoveWorktree(ctx context.Context, path string, force bool) error {
+	arguments := []string{"worktree", "rm", "--worktree", "path:" + path}
+	if force {
+		arguments = append(arguments, "--force")
+	}
+	_, err := client.call(ctx, append(arguments, "--delete-branch", "--json")...)
+	return err
+}
+
+// ActivateWorktree asks Orca to open the worktree at path.
+func (client Client) ActivateWorktree(ctx context.Context, path string) error {
+	_, err := client.call(ctx, "worktree", "activate", "--worktree", "path:"+path, "--json")
+	return err
+}
+
+// AddFolder adds an ordinary folder to Orca's sidebar as a project.
+func (client Client) AddFolder(ctx context.Context, path string) error {
+	_, err := client.call(ctx, "repo", "add", "--path", path, "--kind", "folder", "--json")
+	return err
 }
 
 // Terminals lists the live terminals of the workspace at worktreePath.
