@@ -169,3 +169,75 @@ func TestNewTaskRecordsItsBase(t *testing.T) {
 		t.Errorf("saved task = %+v", reloaded)
 	}
 }
+
+func TestSnapshotKeepsForceAddedIgnoredFiles(t *testing.T) {
+	application := newTestApp(t)
+	passGitThrough(application)
+	task, chat, repository := chatInRepository(t, application)
+	writeFile(t, filepath.Join(repository, ".gitignore"), "secret.txt\n")
+	runGit(t, repository, "add", ".gitignore")
+	runGit(t, repository, "commit", "-q", "-m", "ignore")
+	writeFile(t, filepath.Join(repository, "secret.txt"), "staged on purpose\n")
+	runGit(t, repository, "add", "-f", "secret.txt")
+	if err := application.recordSnapshot(context.Background(), task.ID, chat); err != nil {
+		t.Fatal(err)
+	}
+	commit := chatsOf(t, application, task.ID)[0].Snapshots[0].Commit
+	if files := runGit(t, repository, "ls-tree", "-r", "--name-only", commit); !strings.Contains(files, "secret.txt") {
+		t.Errorf("snapshot files = %q", files)
+	}
+}
+
+func TestSnapshotLeavesOutBigUntrackedFiles(t *testing.T) {
+	application := newTestApp(t)
+	passGitThrough(application)
+	original := snapshotBigFileBytes
+	snapshotBigFileBytes = 100
+	defer func() { snapshotBigFileBytes = original }()
+	task, chat, repository := chatInRepository(t, application)
+	writeFile(t, filepath.Join(repository, "dump.sql"), strings.Repeat("x", 200))
+	writeFile(t, filepath.Join(repository, "small.txt"), "small\n")
+	if err := application.recordSnapshot(context.Background(), task.ID, chat); err != nil {
+		t.Fatal(err)
+	}
+	commit := chatsOf(t, application, task.ID)[0].Snapshots[0].Commit
+	if files := runGit(t, repository, "ls-tree", "-r", "--name-only", commit); files != "a.txt\nsmall.txt" {
+		t.Errorf("snapshot files = %q", files)
+	}
+}
+
+func TestSnapshotsOfOneChatRunOneAtATime(t *testing.T) {
+	application := newTestApp(t)
+	task, chat, repository := chatInRepository(t, application)
+	writeFile(t, filepath.Join(repository, "a.txt"), "changed\n")
+	arrived := make(chan struct{}, 2)
+	fakeRunnerOf(application).RespondContext = func(ctx context.Context, command runner.Command) (string, error) {
+		if command.Name == "git" && len(command.Arguments) > 0 && command.Arguments[0] == "add" {
+			arrived <- struct{}{}
+			deadline := time.After(time.Second)
+			for len(arrived) < 2 {
+				select {
+				case <-deadline:
+					return runner.Exec{}.Run(ctx, command)
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+		}
+		if command.Name == "git" {
+			return runner.Exec{}.Run(ctx, command)
+		}
+		return "", nil
+	}
+	done := make(chan error, 2)
+	for range 2 {
+		go func() { done <- application.recordSnapshot(context.Background(), task.ID, chat) }()
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if snapshots := chatsOf(t, application, task.ID)[0].Snapshots; len(snapshots) != 1 {
+		t.Errorf("two snapshots of one folder state: %+v", snapshots)
+	}
+}

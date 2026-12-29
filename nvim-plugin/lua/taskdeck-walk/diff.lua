@@ -6,9 +6,10 @@ local M = {}
 --- Hunks closer than this many lines are one section.
 M.merge_distance = 8
 
---- Runs git in folder and returns its output, or nil and the error.
-function M.git(folder, arguments)
-  local result = vim.system(vim.list_extend({ "git", "-C", folder }, arguments), { text = true }):wait()
+--- Runs git in folder (with extra environment when given) and returns its output, or nil and
+--- the error.
+function M.git(folder, arguments, environment)
+  local result = vim.system(vim.list_extend({ "git", "-C", folder }, arguments), { text = true, env = environment }):wait()
   if result.code ~= 0 then
     return nil, vim.trim(result.stderr or "")
   end
@@ -21,20 +22,39 @@ function M.root(folder)
   return output and vim.trim(output) or folder
 end
 
---- The sections from commit `from` to the files as they are now, untracked files included as
---- new files.
+--- A tree of the folder as it is now, untracked files included and ignored ones left out, made
+--- through a copy of the index so the person's index is not touched.
+function M.current_tree(root)
+  local index = vim.fn.tempname()
+  local real_index = vim.trim(M.git(root, { "rev-parse", "--git-path", "index" }) or "")
+  if real_index ~= "" and real_index:sub(1, 1) ~= "/" then
+    real_index = root .. "/" .. real_index
+  end
+  local environment = { GIT_INDEX_FILE = index }
+  if real_index == "" or not vim.uv.fs_copyfile(real_index, index) then
+    M.git(root, { "read-tree", "HEAD" }, environment)
+  end
+  local added, problem = M.git(root, { "add", "-A", "--", ":/" }, environment)
+  local tree = added and M.git(root, { "write-tree" }, environment)
+  os.remove(index)
+  if not tree then
+    return nil, problem or "could not read the folder"
+  end
+  return vim.trim(tree)
+end
+
+--- The sections from commit `from` to the folder as it is now, new and untracked files included.
 function M.sections(root, from)
-  local diff_text, problem = M.git(root, { "diff", "-U0", "--no-color", "--no-ext-diff", from })
-  if not diff_text then
+  local now, problem = M.current_tree(root)
+  if not now then
     return nil, problem
   end
-  local found = sections.from_diff(diff_text, M.merge_distance)
-  local untracked = M.git(root, { "ls-files", "--others", "--exclude-standard" }) or ""
-  for path in untracked:gmatch("[^\n]+") do
-    local lines = vim.fn.filereadable(root .. "/" .. path) == 1 and #vim.fn.readfile(root .. "/" .. path) or 0
-    table.insert(found, { path = path, kind = "added", old_start = 0, old_count = 0, new_start = 1, new_count = lines })
+  local diff_text, failure = M.git(root, { "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff",
+    "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", from, now })
+  if not diff_text then
+    return nil, failure
   end
-  return found
+  return sections.from_diff(diff_text, M.merge_distance)
 end
 
 --- The file's lines at commit `from`; empty when it did not exist there.

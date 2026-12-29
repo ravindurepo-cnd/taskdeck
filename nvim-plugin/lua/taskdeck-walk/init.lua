@@ -14,6 +14,7 @@ M.settings_path = vim.fn.stdpath("state") .. "/taskdeck-walk.json"
 
 local section_namespace = vim.api.nvim_create_namespace("taskdeck_walk_section")
 local walk_counter = 0
+local pick, close_view
 
 local choices = {
   { mode = "last", label = "What the agent changed in its last turn" },
@@ -89,17 +90,47 @@ local function load_info(options)
   return info
 end
 
---- Asks the helper, counting the turn so its answer can be matched to the question.
-local function ask_helper(walk, text)
+--- Sends the next waiting turn when the helper is free: one turn runs at a time, so each answer
+--- belongs to the turn in walk.running.
+local function pump(walk)
+  if walk.running or #walk.queue == 0 or not walk.helper or not walk.helper.alive() then
+    return
+  end
+  walk.running = table.remove(walk.queue, 1)
+  walk.tour_text = ""
+  layout.set_status(walk, walk.running.kind == "tour" and "planning a tour…" or "thinking…")
+  walk.helper.send(walk.running.text)
+end
+
+--- Asks the helper; kind is "section" (explain where the person is), "question" or "tour". A
+--- new section replaces one still waiting, and coming back to the section being explained keeps
+--- that answer. Returns false when the helper is not running.
+local function ask_helper(walk, text, kind)
   if not walk.helper or not walk.helper.alive() then
     if not walk.helper_failed then
       layout.add(walk, "note", "The helper is not running. Press \\a to start it again.")
     end
     walk.helper_failed = true
-    return
+    return false
   end
-  walk.sent = walk.sent + 1
-  walk.helper.send(text)
+  kind = kind or "question"
+  if kind == "section" then
+    walk.queue = vim.tbl_filter(function(turn) return turn.kind ~= "section" end, walk.queue)
+    if walk.running and walk.running.kind == "section" and walk.running.text == text then
+      walk.running.stale = false
+      return true
+    end
+  end
+  table.insert(walk.queue, { kind = kind, text = text })
+  pump(walk)
+  return true
+end
+
+--- Marks the running turn as about a place the person has left, so its pointers are not shown.
+local function mark_moved(walk)
+  if walk.running then
+    walk.running.stale = true
+  end
 end
 
 --- Marks a line range of a buffer as the place being explained (a bar in the sign column).
@@ -176,6 +207,7 @@ end
 
 --- Shows the current section side by side and, unless quiet, asks the helper to explain it.
 local function show_section(walk, quiet)
+  mark_moved(walk)
   local section = walk.sections[walk.index]
   local filetype = vim.filetype.match({ filename = section.path }) or ""
   ensure_before_window(walk)
@@ -206,14 +238,14 @@ local function show_section(walk, quiet)
     return
   end
   if walk.line_mode then
-    ask_helper(walk, string.format("Line %d of this section (%s line %d). Explain it in one sentence.", walk.line, section.path, line))
+    ask_helper(walk, string.format("Line %d of this section (%s line %d). Explain it in one sentence.", walk.line, section.path, line), "section")
   elseif section.kind == "added" then
-    ask_helper(walk, string.format("Section %d of %d: %s, a new file (%d lines). Explain it.", walk.index, #walk.sections, section.path, section.new_count))
+    ask_helper(walk, string.format("Section %d of %d: %s, a new file (%d lines). Explain it.", walk.index, #walk.sections, section.path, section.new_count), "section")
   elseif section.kind == "deleted" then
-    ask_helper(walk, string.format("Section %d of %d: %s was deleted (%d lines). Explain what it did.", walk.index, #walk.sections, section.path, section.old_count))
+    ask_helper(walk, string.format("Section %d of %d: %s was deleted (%d lines). Explain what it did.", walk.index, #walk.sections, section.path, section.old_count), "section")
   else
     ask_helper(walk, string.format("Section %d of %d: %s, new lines %d-%d (old %d-%d). Explain it.", walk.index, #walk.sections, section.path,
-      section.new_start, section.new_start + math.max(section.new_count, 1) - 1, section.old_start, section.old_start + math.max(section.old_count, 1) - 1))
+      section.new_start, section.new_start + math.max(section.new_count, 1) - 1, section.old_start, section.old_start + math.max(section.old_count, 1) - 1), "section")
   end
 end
 
@@ -223,6 +255,7 @@ local function show_stop(walk, quiet)
   if not stop then
     return
   end
+  mark_moved(walk)
   set_diff(walk, false)
   if walk.windows.before and vim.api.nvim_win_is_valid(walk.windows.before) then
     vim.api.nvim_win_close(walk.windows.before, true)
@@ -241,9 +274,9 @@ local function show_stop(walk, quiet)
     return
   end
   if walk.line_mode then
-    ask_helper(walk, string.format("Line %d of this stop (%s line %d). Explain it in one sentence.", walk.line, stop.path, line))
+    ask_helper(walk, string.format("Line %d of this stop (%s line %d). Explain it in one sentence.", walk.line, stop.path, line), "section")
   else
-    ask_helper(walk, string.format("Stop %d of %d: %s lines %d-%d (%s). Explain it.", walk.stop_index, #walk.stops, stop.path, stop.start_line, stop.end_line, stop.title))
+    ask_helper(walk, string.format("Stop %d of %d: %s lines %d-%d (%s). Explain it.", walk.stop_index, #walk.stops, stop.path, stop.start_line, stop.end_line, stop.title), "section")
   end
 end
 
@@ -255,8 +288,8 @@ end
 
 --- Reads the helper's tour answer (a JSON array, possibly with text around it) into stops; falls
 --- back to the place the person was when it cannot be read.
-local function finish_tour(walk)
-  local text = walk.tour_text or ""
+local function finish_tour(walk, text)
+  text = text or ""
   local json = text:match("%[.*%]")
   local decoded, stops = pcall(vim.json.decode, json or "")
   local function full(path)
@@ -269,7 +302,6 @@ local function finish_tour(walk)
     return #vim.fn.readfile(full(path))
   end
   local checked = decoded and type(stops) == "table" and tour.validate(stops, exists, count) or {}
-  walk.tour_turn, walk.tour_text = nil, nil
   if #checked == 0 then
     if not walk.tour_fallback then
       layout.add(walk, "note", "Could not plan a tour for that. Try asking another way.")
@@ -286,36 +318,51 @@ end
 --- Asks the helper for a tour; its answer is read as stops instead of shown.
 local function request_tour(walk, request, fallback)
   walk.tour_fallback = fallback
-  walk.tour_text = ""
-  layout.add(walk, "note", "planning a tour…")
-  if not walk.helper or not walk.helper.alive() then
-    walk.tour_turn = nil
-    finish_tour(walk)
-    return
+  if not ask_helper(walk, "Plan a tour of how this code works: " .. request .. " Reply with only the JSON array of up to 12 stops.", "tour") then
+    finish_tour(walk, "")
   end
-  ask_helper(walk, "Plan a tour of how this code works: " .. request .. " Reply with only the JSON array of up to 12 stops.")
-  walk.tour_turn = walk.sent
 end
 
 local function on_text(walk, delta)
-  if walk.tour_turn and walk.answered + 1 == walk.tour_turn then
+  if walk.running and walk.running.kind == "tour" then
     walk.tour_text = walk.tour_text .. delta
     return
   end
+  layout.set_status(walk, nil)
   layout.stream(walk, delta)
 end
 
-local function on_done(walk)
-  walk.answered = walk.answered + 1
-  if walk.tour_turn and walk.answered == walk.tour_turn then
-    finish_tour(walk)
+--- The end of the running turn: shows an error the helper answered with, reads a tour, and sends
+--- the next waiting turn.
+local function on_done(walk, result)
+  local turn = walk.running
+  walk.running = nil
+  layout.set_status(walk, nil)
+  local failed = type(result) == "table" and (result.is_error == true or (result.subtype ~= nil and result.subtype ~= "success"))
+  if failed then
+    layout.add(walk, "note", "The helper could not answer: " .. tostring(result.result or result.subtype) .. ". Ask again with \\a.")
+  end
+  if turn and turn.kind == "tour" then
+    finish_tour(walk, failed and "" or walk.tour_text)
   else
     layout.finish(walk)
   end
+  pump(walk)
 end
 
---- Starts (or, after it failed, resumes) the walkthrough's helper.
-local function start_helper(walk, resume)
+--- The helper stopped: what was waiting is dropped, and a tour being planned falls back.
+local function on_failed(walk, message)
+  local turn = walk.running
+  walk.running, walk.queue, walk.helper_failed = nil, {}, true
+  layout.set_status(walk, nil)
+  layout.add(walk, "note", message)
+  if turn and turn.kind == "tour" then
+    finish_tour(walk, "")
+  end
+end
+
+--- Starts the walkthrough's helper, continuing its conversation when one was begun.
+local function start_helper(walk)
   local socket = vim.v.servername
   if not socket or socket == "" then
     socket = vim.fn.serverstart()
@@ -326,10 +373,10 @@ local function start_helper(walk, resume)
     folder = walk.folder,
     socket = socket,
     session_id = walk.session_id,
-    resume = resume,
-    work_folder = vim.fn.stdpath("state") .. "/taskdeck-walk/" .. walk.session_id,
+    resume = walk.session_started,
+    work_folder = walk.work_folder,
   }, walk.options.helper or {})
-  walk.helper_failed = false
+  walk.helper_failed, walk.running, walk.queue = false, nil, {}
   walk.helper = helper.start(options, {
     text = function(delta) if state.current == walk then on_text(walk, delta) end end,
     tool = function(name)
@@ -337,13 +384,14 @@ local function start_helper(walk, resume)
         layout.add(walk, "note", "searching…")
       end
     end,
-    done = function() if state.current == walk then on_done(walk) end end,
-    failed = function(message)
+    done = function(result) if state.current == walk then on_done(walk, result) end end,
+    session = function(id)
       if state.current == walk then
-        walk.helper_failed = true
-        layout.add(walk, "note", message)
+        walk.session_started = true
+        walk.session_id = (id and id ~= "") and id or walk.session_id
       end
     end,
+    failed = function(message) if state.current == walk then on_failed(walk, message) end end,
   })
 end
 
@@ -422,7 +470,7 @@ function M.toggle_mode()
     show_section(walk, true)
   else
     notify("Pick a range to compare.")
-    M.open("", walk.options)
+    pick(walk.options)
   end
 end
 
@@ -468,7 +516,7 @@ function M.ask()
   if not walk then return end
   if walk.helper_failed then
     layout.add(walk, "note", "starting the helper again…")
-    start_helper(walk, walk.sent > 0)
+    start_helper(walk)
   end
   if walk.hidden then
     walk.hidden = false
@@ -579,7 +627,7 @@ local function start_view(walk, mode)
     if vim.api.nvim_get_current_tabpage() == walk.tabpage then restore_keys(walk) end
   end })
   set_keys(walk)
-  start_helper(walk, false)
+  start_helper(walk)
   if mode == "diff" then
     walk.mode, walk.index, walk.line, walk.line_mode = "diff", 1, 1, false
     show_section(walk)
@@ -590,7 +638,7 @@ local function start_view(walk, mode)
 end
 
 --- Offers the four views.
-local function pick(options)
+pick = function(options)
   vim.ui.select(choices, { prompt = "Walk through", format_item = function(choice) return choice.label end }, function(choice)
     if choice then
       M.open(choice.mode, options)
@@ -604,7 +652,7 @@ function M.open(mode, options)
   options = options or {}
   mode = vim.trim(mode or "")
   if state.current then
-    M.close()
+    close_view(state.current)
   end
   local info, problem = load_info(options)
   if not info then
@@ -618,8 +666,9 @@ function M.open(mode, options)
   walk_counter = walk_counter + 1
   local root = diff.root(info.folder)
   local walk = { id = walk_counter, info = info, folder = root, root = root, back_stack = {},
-    options = options, session_id = new_session_id(), sent = 0, answered = 0, range_mode = mode,
+    options = options, session_id = new_session_id(), queue = {}, tour_text = "", range_mode = mode,
     launched_alone = vim.env.TASKDECK_WALK_LAUNCHED == "1" }
+  walk.work_folder = vim.fn.stdpath("state") .. "/taskdeck-walk/" .. walk.session_id
   if mode == "flow" then
     start_view(walk, "normal")
     return
@@ -648,12 +697,10 @@ end
 --- Closes the walkthrough: stops the helper, takes its keys and highlights away, and closes its
 --- tab. Files are left as they are. When taskdeck opened Neovim only for this, Neovim quits. A
 --- walkthrough that never finished opening is closed as far as it got.
-function M.close()
-  local walk = state.current
-  if not walk then
-    return
+close_view = function(walk)
+  if state.current == walk then
+    state.current = nil
   end
-  state.current = nil
   if walk.helper then
     walk.helper.stop()
   end
@@ -679,6 +726,15 @@ function M.close()
   for _, buffer in ipairs(walk.chat and { walk.chat.conversation, walk.chat.input } or {}) do
     pcall(vim.api.nvim_buf_delete, buffer, { force = true })
   end
+end
+
+--- Closes the open walkthrough (\\q): when taskdeck opened Neovim only for it, Neovim quits too.
+function M.close()
+  local walk = state.current
+  if not walk then
+    return
+  end
+  close_view(walk)
   if walk.launched_alone then
     M.quit_neovim()
   end

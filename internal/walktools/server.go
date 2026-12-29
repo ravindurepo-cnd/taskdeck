@@ -57,6 +57,15 @@ var tools = []map[string]any{
 			"end_line":   map[string]any{"type": "integer"},
 		}, "side"),
 	},
+	{
+		"name": "walk_git",
+		"description": "Read the repository's history: git log, diff or show with the given arguments (for example " +
+			"[\"-5\", \"--oneline\", \"--\", \"app/move.go\"]). Nothing that writes is allowed.",
+		"inputSchema": schema(map[string]any{
+			"command":   map[string]any{"type": "string", "enum": []string{"log", "diff", "show"}},
+			"arguments": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+		}, "command"),
+	},
 }
 
 func schema(properties map[string]any, required ...string) map[string]any {
@@ -142,5 +151,58 @@ func NeovimCaller(commands runner.Runner, socket string) Call {
 			return "", toolError(answer.Text)
 		}
 		return answer.Text, nil
+	}
+}
+
+// gitOutputLimit is the most of git's output given to the helper.
+const gitOutputLimit = 100 * 1024
+
+// gitCommands are the git commands walk_git runs.
+var gitCommands = map[string]bool{"log": true, "diff": true, "show": true}
+
+// gitWritingOptions are options of log, diff and show that write files or run other programs.
+var gitWritingOptions = []string{"--output", "--ext-diff", "--textconv"}
+
+// Tools sends walk_git to git and every other tool to neovim.
+func Tools(git, neovim Call) Call {
+	return func(ctx context.Context, tool string, arguments json.RawMessage) (string, error) {
+		if tool == "walk_git" {
+			return git(ctx, tool, arguments)
+		}
+		return neovim(ctx, tool, arguments)
+	}
+}
+
+// GitCaller runs walk_git: git log, diff or show in folder, without a pager, external diff tools
+// or text conversion, refusing options that write files.
+func GitCaller(commands runner.Runner, folder string) Call {
+	return func(ctx context.Context, _ string, arguments json.RawMessage) (string, error) {
+		var request struct {
+			Command   string   `json:"command"`
+			Arguments []string `json:"arguments"`
+		}
+		if err := json.Unmarshal(arguments, &request); err != nil {
+			return "", toolError("walk_git needs a command and a list of arguments")
+		}
+		if !gitCommands[request.Command] {
+			return "", toolError("walk_git runs only log, diff and show")
+		}
+		for _, argument := range request.Arguments {
+			for _, option := range gitWritingOptions {
+				if strings.HasPrefix(argument, option) {
+					return "", toolError("walk_git does not take " + option)
+				}
+			}
+		}
+		command := append([]string{"-C", folder, "--no-pager", "-c", "core.quotePath=false", request.Command,
+			"--no-ext-diff", "--no-textconv"}, request.Arguments...)
+		output, err := commands.Run(ctx, runner.Command{Name: "git", Arguments: command})
+		if err != nil {
+			return "", err
+		}
+		if len(output) > gitOutputLimit {
+			output = output[:gitOutputLimit] + "\n(cut here: ask for less)"
+		}
+		return output, nil
 	}
 }

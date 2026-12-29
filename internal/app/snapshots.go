@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"taskdeck/internal/runner"
@@ -14,6 +16,10 @@ import (
 
 // snapshotsKept is how many turn snapshots each chat keeps; older ones are let go.
 const snapshotsKept = 20
+
+// snapshotBigFileBytes is the size above which an untracked file is left out of snapshots, so
+// dumps and videos are not copied into the repository at every turn.
+var snapshotBigFileBytes int64 = 20 << 20
 
 // snapshotIdentity names taskdeck as the author of snapshot commits, so they work in a repository
 // with no user configured.
@@ -38,11 +44,24 @@ func (app *App) WaitForSnapshots() {
 	app.snapshotJobs.Wait()
 }
 
+// snapshotTimeout bounds one snapshot, so a stuck git never holds a chat's snapshots forever.
+const snapshotTimeout = 2 * time.Minute
+
 // recordSnapshot commits the chat's folder as it is now, untracked files included and ignored
-// ones left out, through a temporary index so the person's files and index are never touched. A
+// ones and untracked files over snapshotBigFileBytes left out, through a temporary copy of the
+// index so the person's files and index are never touched and git only rehashes what changed. A
 // folder that has not changed since the newest snapshot is not recorded again. The commit is kept
-// under refs/taskdeck/snapshots/<task>/<chat>/, and each chat keeps the newest 20.
+// under refs/taskdeck/snapshots/<task>/<chat>/, and each chat keeps the newest 20. Snapshots of
+// one chat run one at a time.
 func (app *App) recordSnapshot(ctx context.Context, taskID string, chat store.Chat) error {
+	ctx, cancel := context.WithTimeout(ctx, snapshotTimeout)
+	defer cancel()
+	lock := app.snapshotLockFor(taskID + "/" + chat.ID)
+	lock.Lock()
+	defer lock.Unlock()
+	if current, found := app.currentChat(taskID, chat.ID); found {
+		chat = current
+	}
 	folder := chat.Directory
 	if folder == "" {
 		return nil
@@ -60,10 +79,14 @@ func (app *App) recordSnapshot(ctx context.Context, taskID string, chat store.Ch
 	}
 	defer os.Remove(indexPath)
 	withIndex := append(os.Environ(), "GIT_INDEX_FILE="+indexPath)
-	for _, arguments := range [][]string{{"read-tree", "HEAD"}, {"add", "-A"}} {
-		if _, err := app.gitIn(ctx, folder, withIndex, arguments...); err != nil {
+	if !app.copyRealIndex(ctx, folder, indexPath) {
+		if _, err := app.gitIn(ctx, folder, withIndex, "read-tree", "HEAD"); err != nil {
 			return err
 		}
+	}
+	addArguments := append([]string{"add", "-A", "--", ":/"}, app.bigUntrackedFiles(ctx, folder, withIndex)...)
+	if _, err := app.gitIn(ctx, folder, withIndex, addArguments...); err != nil {
+		return err
 	}
 	tree, err := app.gitIn(ctx, folder, withIndex, "write-tree")
 	if err != nil || tree == "" {
@@ -98,6 +121,65 @@ func (app *App) recordSnapshot(ctx context.Context, taskID string, chat store.Ch
 		_, _ = app.gitIn(ctx, folder, nil, "update-ref", "-d", old.Ref)
 	}
 	return nil
+}
+
+// snapshotLockFor is the lock that keeps one chat's snapshots one at a time.
+func (app *App) snapshotLockFor(key string) *sync.Mutex {
+	lock, _ := app.snapshotLocks.LoadOrStore(key, &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
+
+// currentChat is the chat as saved now, which may have newer snapshots than a copy taken earlier.
+func (app *App) currentChat(taskID, chatID string) (store.Chat, bool) {
+	chats, err := app.loadChats(taskID)
+	if err != nil {
+		return store.Chat{}, false
+	}
+	for _, chat := range chats {
+		if chat.ID == chatID {
+			return chat, true
+		}
+	}
+	return store.Chat{}, false
+}
+
+// copyRealIndex copies the folder's git index to indexPath, reporting whether there was one.
+func (app *App) copyRealIndex(ctx context.Context, folder, indexPath string) bool {
+	realIndex, err := app.gitIn(ctx, folder, nil, "rev-parse", "--git-path", "index")
+	if err != nil || realIndex == "" {
+		return false
+	}
+	if !filepath.IsAbs(realIndex) {
+		realIndex = filepath.Join(folder, realIndex)
+	}
+	data, err := os.ReadFile(realIndex)
+	if err != nil {
+		return false
+	}
+	return os.WriteFile(indexPath, data, 0o600) == nil
+}
+
+// bigUntrackedFiles are pathspecs leaving out untracked files over snapshotBigFileBytes.
+func (app *App) bigUntrackedFiles(ctx context.Context, folder string, withIndex []string) []string {
+	root, err := app.gitIn(ctx, folder, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil
+	}
+	listing, err := app.Runner.Run(ctx, runner.Command{Dir: folder, Name: "git", Env: withIndex,
+		Arguments: []string{"ls-files", "--others", "--exclude-standard", "--full-name", "-z"}})
+	if err != nil {
+		return nil
+	}
+	var excluded []string
+	for _, path := range strings.Split(listing, "\x00") {
+		if path == "" {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(root, path)); err == nil && info.Size() > snapshotBigFileBytes {
+			excluded = append(excluded, ":(top,exclude,literal)"+path)
+		}
+	}
+	return excluded
 }
 
 // gitIn runs git in folder, with environment when it is not nil, and returns its trimmed output.

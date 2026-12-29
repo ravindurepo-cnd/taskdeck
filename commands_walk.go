@@ -100,13 +100,16 @@ func runWalk(application *app.App, arguments []string) int {
 	return fail(fmt.Errorf("could not start Neovim: %w", err))
 }
 
-// runWalkTools serves a walkthrough helper's pointing tools for the Neovim at --socket.
+// runWalkTools serves a walkthrough helper's tools: pointing, for the Neovim at --socket, and
+// reading git history in --folder.
 func runWalkTools(arguments []string) int {
-	line, err := parseCommandLine(arguments, []string{"socket"}, nil)
-	if err != nil || line.values["socket"] == "" {
-		return failUsage("walk-tools needs --socket <path>")
+	line, err := parseCommandLine(arguments, []string{"socket", "folder"}, nil)
+	if err != nil || line.values["socket"] == "" || line.values["folder"] == "" {
+		return failUsage("walk-tools needs --socket <path> --folder <path>")
 	}
-	if err := walktools.Serve(context.Background(), os.Stdin, os.Stdout, walktools.NeovimCaller(runner.Exec{}, line.values["socket"])); err != nil {
+	tools := walktools.Tools(walktools.GitCaller(runner.Exec{}, line.values["folder"]),
+		walktools.NeovimCaller(runner.Exec{}, line.values["socket"]))
+	if err := walktools.Serve(context.Background(), os.Stdin, os.Stdout, tools); err != nil {
 		return fail(err)
 	}
 	return 0

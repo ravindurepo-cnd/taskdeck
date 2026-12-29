@@ -54,10 +54,27 @@ local function open(mode, options)
   walk.settings_path = options.settings_path or vim.fn.tempname()
   walk.open(mode, {
     info = { taskId = "t1", chatId = "c1", title = "Track 860", folder = folder, head = git(folder, "rev-parse", "HEAD"),
-      commitFrom = git(folder, "rev-parse", "HEAD"), ticketFrom = "", lastTurnFrom = "", turnSnapshots = 0 },
+      commitFrom = git(folder, "rev-parse", "HEAD"), ticketFrom = "", lastTurnFrom = options.last_turn_from or "", turnSnapshots = 0 },
     helper = { claude = _G.test_folder .. "/fake-claude.sh", taskdeck = "taskdeck", work_folder = vim.fn.tempname() },
   })
   return folder, log
+end
+
+--- Runs git with its own index file, as taskdeck's snapshots do.
+local function git_with_index(folder, index, ...)
+  local result = vim.system({ "git", "-C", folder, ... }, { text = true, env = { GIT_INDEX_FILE = index } }):wait()
+  assert(result.code == 0, table.concat({ ... }, " ") .. ": " .. (result.stderr or ""))
+  return vim.trim(result.stdout or "")
+end
+
+local function conversation_text()
+  return table.concat(vim.api.nvim_buf_get_lines(state.current.chat.conversation, 0, -1, false), "\n")
+end
+
+--- The lines in the stand-in Claude's argument log that begin a start.
+local function helper_starts(log)
+  return vim.tbl_filter(function(line) return line:find("^START") ~= nil end,
+    vim.fn.filereadable(log) == 1 and vim.fn.readfile(log) or {})
 end
 
 local function close_all()
@@ -82,6 +99,130 @@ local function overlaps(first, second)
 end
 
 return {
+  ["the last turn shows a file the agent made earlier as unchanged, not deleted"] = function()
+    local folder = repository(false)
+    vim.fn.writefile({ "made by the agent" }, folder .. "/u.go")
+    local index = vim.fn.tempname()
+    git_with_index(folder, index, "read-tree", "HEAD")
+    git_with_index(folder, index, "add", "-A")
+    local tree = git_with_index(folder, index, "write-tree")
+    local snapshot = git(folder, "commit-tree", tree, "-p", "HEAD", "-m", "snapshot")
+    local lines = numbered(30)
+    lines[5] = "changed 5"
+    vim.fn.writefile(lines, folder .. "/a.go")
+    open("last", { folder = folder, last_turn_from = snapshot })
+    local paths = vim.tbl_map(function(section) return section.path .. " " .. section.kind end, state.current.sections)
+    close_all()
+    assert(vim.deep_equal(paths, { "a.go change" }), vim.inspect(paths))
+  end,
+  ["file names with spaces and accents open with their lines"] = function()
+    local folder = repository(false)
+    vim.fn.writefile({ "one", "two" }, folder .. "/plain file.go")
+    vim.fn.writefile({ "un" }, folder .. "/café.go")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "names")
+    vim.fn.writefile({ "one", "TWO" }, folder .. "/plain file.go")
+    vim.fn.writefile({ "deux" }, folder .. "/café.go")
+    open("commit", { folder = folder })
+    local paths = vim.tbl_map(function(section) return section.path end, state.current.sections)
+    local shown = vim.api.nvim_buf_get_lines(state.current.buffers.after, 0, -1, false)
+    local before = vim.api.nvim_buf_get_lines(state.current.buffers.before, 0, -1, false)
+    close_all()
+    assert(vim.deep_equal(paths, { "café.go", "plain file.go" }), vim.inspect(paths))
+    assert(vim.deep_equal(shown, { "deux" }) and vim.deep_equal(before, { "un" }), vim.inspect({ shown, before }))
+  end,
+  ["a helper error is shown in the chat"] = function()
+    vim.env.FAKE_CLAUDE_ERROR = "1"
+    open("commit")
+    vim.env.FAKE_CLAUDE_ERROR = nil
+    local shown = vim.wait(5000, function() return conversation_text():find("You have hit your usage limit", 1, true) ~= nil end)
+    local text = conversation_text()
+    close_all()
+    assert(shown, text)
+  end,
+  ["the chat says the helper is thinking until it answers"] = function()
+    vim.env.FAKE_CLAUDE_DELAY = "1"
+    open("commit")
+    vim.env.FAKE_CLAUDE_DELAY = nil
+    local thinking = conversation_text():find("thinking…", 1, true) ~= nil
+    local answered = vim.wait(5000, function() return conversation_text():find("checks the chat", 1, true) ~= nil end)
+    local still_thinking = conversation_text():find("thinking…", 1, true) ~= nil
+    close_all()
+    assert(thinking and answered and not still_thinking, tostring(thinking) .. " " .. tostring(answered) .. " " .. tostring(still_thinking))
+  end,
+  ["moving quickly asks only about the newest section"] = function()
+    vim.env.FAKE_CLAUDE_DELAY = "0.5"
+    local _, log = open("commit")
+    vim.env.FAKE_CLAUDE_DELAY = nil
+    walk.next()
+    walk.next()
+    vim.wait(6000, function() return #sent_messages(log) >= 2 and state.current.running == nil end)
+    vim.wait(700)
+    local messages = sent_messages(log)
+    close_all()
+    assert(#messages == 2, vim.inspect(messages))
+    assert(messages[2]:find("Section 3 of 3", 1, true), messages[2])
+  end,
+  ["a pointer from an answer the person moved past is not shown"] = function()
+    vim.env.FAKE_CLAUDE_DELAY = "2"
+    open("commit")
+    vim.env.FAKE_CLAUDE_DELAY = nil
+    walk.next()
+    local answer = vim.json.decode(tools.call(vim.json.encode({ tool = "walk_show", arguments = { side = "after", start_line = 1 } })))
+    local marks = vim.api.nvim_buf_get_extmarks(state.current.buffers.after, state.namespace, 0, -1, {})
+    close_all()
+    assert(#marks == 0, "the old answer's pointer was shown")
+    assert(answer.text:find("moved on", 1, true), answer.text)
+  end,
+  ["after the helper restarts a tour is read as a tour"] = function()
+    local arguments_log = vim.fn.tempname()
+    vim.env.FAKE_CLAUDE_ARGS_LOG, vim.env.FAKE_CLAUDE_DIE_ON, vim.env.FAKE_CLAUDE_TOUR = arguments_log, "2", "1"
+    open("commit")
+    vim.wait(5000, function() return conversation_text():find("checks the chat", 1, true) ~= nil end)
+    walk.next()
+    local stopped = vim.wait(5000, function() return state.current.helper_failed == true end)
+    vim.env.FAKE_CLAUDE_DIE_ON = nil
+    walk.ask()
+    vim.cmd("stopinsert")
+    walk.toggle_mode()
+    local toured = vim.wait(5000, function() return state.current.mode == "normal" end)
+    local stops, starts = state.current.stops, helper_starts(arguments_log)
+    vim.env.FAKE_CLAUDE_ARGS_LOG, vim.env.FAKE_CLAUDE_TOUR = nil, nil
+    close_all()
+    assert(stopped, "the helper did not stop")
+    assert(toured and stops[1] and stops[1].title == "start", vim.inspect(stops))
+    assert(#starts == 2 and starts[2]:find("--resume", 1, true), vim.inspect(starts))
+  end,
+  ["a helper that never started begins a new conversation when started again"] = function()
+    local arguments_log = vim.fn.tempname()
+    vim.env.FAKE_CLAUDE_ARGS_LOG, vim.env.FAKE_CLAUDE_FAIL = arguments_log, "1"
+    open("commit")
+    local stopped = vim.wait(5000, function() return state.current.helper_failed == true end)
+    vim.env.FAKE_CLAUDE_FAIL = nil
+    walk.ask()
+    vim.cmd("stopinsert")
+    vim.wait(3000, function() return #helper_starts(arguments_log) == 2 end)
+    local starts = helper_starts(arguments_log)
+    vim.env.FAKE_CLAUDE_ARGS_LOG = nil
+    close_all()
+    assert(stopped and #starts == 2, vim.inspect(starts))
+    assert(not starts[2]:find("--resume", 1, true) and starts[2]:find("--session-id", 1, true), starts[2])
+  end,
+  ["switching modes in a code tour never quits Neovim"] = function()
+    local quits = 0
+    local original_quit, original_select = walk.quit_neovim, vim.ui.select
+    walk.quit_neovim = function() quits = quits + 1 end
+    vim.ui.select = function() end
+    vim.env.TASKDECK_WALK_LAUNCHED = "1"
+    open("flow")
+    walk.toggle_mode()
+    vim.env.TASKDECK_WALK_LAUNCHED = nil
+    local still_open, quits_while_switching = state.current ~= nil, quits
+    vim.ui.select = original_select
+    close_all()
+    walk.quit_neovim = original_quit
+    assert(quits_while_switching == 0 and still_open, "quits " .. quits_while_switching .. ", open " .. tostring(still_open))
+  end,
   ["opens the picker and a range"] = function()
     local offered
     local original = vim.ui.select
@@ -105,13 +246,15 @@ return {
   ["next and previous move between sections and ask the helper"] = function()
     local _, log = open("commit")
     assert(state.current.index == 1)
+    assert(vim.fn.maparg("<Tab>", "n") ~= "", "Tab is not mapped in the walkthrough")
     walk.next()
     assert(state.current.index == 2, tostring(state.current.index))
+    assert(vim.wait(5000, function() return #sent_messages(log) >= 2 and state.current.running == nil end), vim.inspect(sent_messages(log)))
+    assert(sent_messages(log)[2]:find("Section 2 of 3", 1, true), sent_messages(log)[2])
     walk.previous()
     assert(state.current.index == 1)
-    assert(vim.fn.maparg("<Tab>", "n") ~= "", "Tab is not mapped in the walkthrough")
     assert(vim.wait(5000, function() return #sent_messages(log) >= 3 end), vim.inspect(sent_messages(log)))
-    assert(sent_messages(log)[2]:find("Section 2 of 3", 1, true), sent_messages(log)[2])
+    assert(sent_messages(log)[3]:find("Section 1 of 3", 1, true), sent_messages(log)[3])
     close_all()
   end,
   ["line by line moves one changed line"] = function()

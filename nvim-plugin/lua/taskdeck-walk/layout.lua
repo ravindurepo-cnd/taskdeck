@@ -111,6 +111,9 @@ function M.render(walk)
     end
     table.insert(lines, "")
   end
+  if walk.chat.status then
+    table.insert(lines, "· " .. walk.chat.status)
+  end
   local buffer = walk.chat.conversation
   vim.bo[buffer].modifiable = true
   vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
@@ -120,6 +123,12 @@ function M.render(walk)
     vim.api.nvim_win_set_cursor(window, { math.max(1, #lines), 0 })
     vim.wo[window].winbar = M.button_bar(walk)
   end
+end
+
+--- Shows a status line under the conversation ("thinking…"), or none when text is nil.
+function M.set_status(walk, text)
+  walk.chat.status = text
+  M.render(walk)
 end
 
 --- Adds a message: who is "you", "helper" or "note".

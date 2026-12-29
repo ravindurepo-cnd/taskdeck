@@ -43,24 +43,82 @@ local function merge_hunks(path, hunks, merge_distance)
   return merged
 end
 
---- The sections of a `git diff -U0` text, files in diff order with test files last. Added and
---- deleted files are one section each.
+--- Undoes git's C-style quoting of a path ("a/it\"s.go", octal bytes for other characters).
+local function unquote(text)
+  if text:sub(1, 1) ~= '"' or text:sub(-1) ~= '"' then
+    return text
+  end
+  local escapes = { n = "\n", t = "\t", ['"'] = '"', ["\\"] = "\\", a = "\a", b = "\b", f = "\f", r = "\r", v = "\v" }
+  local inner, output, index = text:sub(2, -2), {}, 1
+  while index <= #inner do
+    local character = inner:sub(index, index)
+    if character == "\\" then
+      local octal = inner:match("^%d%d%d", index + 1)
+      if octal then
+        table.insert(output, string.char(tonumber(octal, 8)))
+        index = index + 4
+      else
+        local escaped = inner:sub(index + 1, index + 1)
+        table.insert(output, escapes[escaped] or escaped)
+        index = index + 2
+      end
+    else
+      table.insert(output, character)
+      index = index + 1
+    end
+  end
+  return table.concat(output)
+end
+
+--- The path on a "--- a/x" or "+++ b/x" line, without git's trailing tab or quoting; nil for
+--- /dev/null.
+local function marker_path(line)
+  local value = line:sub(5):gsub("\t$", "")
+  if value == "/dev/null" then
+    return nil
+  end
+  return (unquote(value):gsub("^[ab]/", ""))
+end
+
+--- The path in a "diff --git a/x b/x" line: the second half when unquoted (both halves are the
+--- same file), the second quoted name otherwise.
+local function header_path(line)
+  local rest = line:sub(12)
+  if rest:find('"', 1, true) then
+    local second = rest:match('^"[^"\\]*[^"]-" (.+)$') or rest:match('^%S+ (.+)$')
+    if second then
+      local quoted = second:match('^".*"$')
+      return (unquote(quoted or second):gsub("^b/", ""))
+    end
+    return nil
+  end
+  local length = (#rest - 5) / 2
+  if length >= 1 and length == math.floor(length) then
+    return rest:sub(length + 6)
+  end
+  return nil
+end
+
+--- The sections of a `git diff -U0` text (made with a/ and b/ prefixes), files in diff order
+--- with test files last. Added and deleted files are one section each.
 function M.from_diff(diff_text, merge_distance)
   local files = {}
   local current
   for line in (diff_text .. "\n"):gmatch("(.-)\n") do
     if line:match("^diff %-%-git ") then
-      current = { path = line:match(" b/(.*)$"), kind = "change", hunks = {} }
+      current = { path = header_path(line), kind = "change", hunks = {} }
       table.insert(files, current)
     elseif current then
       if line:match("^new file mode") then
         current.kind = "added"
       elseif line:match("^deleted file mode") then
         current.kind = "deleted"
-      elseif line:match("^%+%+%+ b/") then
-        current.path = line:sub(7)
-      elseif line:match("^%-%-%- a/") and current.kind == "deleted" then
-        current.path = line:sub(7)
+      elseif line:match("^%+%+%+ ") then
+        current.path = marker_path(line) or current.path
+      elseif line:match("^%-%-%- ") then
+        if current.kind == "deleted" then
+          current.path = marker_path(line) or current.path
+        end
       else
         local hunk = read_hunk(line)
         if hunk then
@@ -70,7 +128,7 @@ function M.from_diff(diff_text, merge_distance)
     end
   end
   local code, tests = {}, {}
-  for _, file in ipairs(files) do
+  for _, file in ipairs(vim.tbl_filter(function(file) return file.path ~= nil end, files)) do
     local found
     if file.kind == "added" then
       local hunk = file.hunks[1] or { new_count = 0 }

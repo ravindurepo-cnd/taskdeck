@@ -124,6 +124,9 @@ function M.call(json_string)
   if not walk then
     return answer("No walkthrough is open", true)
   end
+  if (request.tool == "walk_show" or request.tool == "walk_goto") and walk.running and walk.running.stale then
+    return answer("The person has moved on, so this was not shown.", false)
+  end
   local handler = handlers[request.tool]
   if not handler then
     return answer("No tool named " .. tostring(request.tool), true)

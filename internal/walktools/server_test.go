@@ -48,7 +48,7 @@ func TestWalkToolsHandshake(t *testing.T) {
 	for _, tool := range replies["2"]["result"].(map[string]any)["tools"].([]any) {
 		names = append(names, tool.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, " ") != "walk_show walk_goto walk_read" {
+	if strings.Join(names, " ") != "walk_show walk_goto walk_read walk_git" {
 		t.Errorf("tools = %v", names)
 	}
 	if len(replies) != 2 {
@@ -103,5 +103,41 @@ func TestWalkToolsErrorsAreToolErrors(t *testing.T) {
 	}
 	if replies["4"]["error"].(map[string]any)["code"] != float64(-32601) {
 		t.Errorf("unknown method = %+v", replies["4"])
+	}
+}
+
+func TestWalkGitRefusesWritingOptions(t *testing.T) {
+	fake := &runnertest.Fake{}
+	call := Tools(GitCaller(fake, "/repo"), nil)
+	for _, arguments := range []string{
+		`{"command":"diff","arguments":["--output=src/main.go","HEAD~1"]}`,
+		`{"command":"log","arguments":["--ext-diff"]}`,
+		`{"command":"push","arguments":[]}`,
+	} {
+		if _, err := call(context.Background(), "walk_git", json.RawMessage(arguments)); err == nil {
+			t.Errorf("%s ran", arguments)
+		}
+	}
+	if len(fake.Commands()) != 0 {
+		t.Errorf("git ran: %v", fake.CommandLines())
+	}
+}
+
+func TestWalkGitRunsReadOnlyGit(t *testing.T) {
+	fake := &runnertest.Fake{Respond: func(runner.Command) (string, error) { return "abc123 Track 860\n", nil }}
+	neovimCalls := 0
+	call := Tools(GitCaller(fake, "/repo"), func(context.Context, string, json.RawMessage) (string, error) {
+		neovimCalls++
+		return "shown", nil
+	})
+	text, err := call(context.Background(), "walk_git", json.RawMessage(`{"command":"log","arguments":["-5","--oneline"]}`))
+	if err != nil || text != "abc123 Track 860\n" {
+		t.Errorf("text = %q, err = %v", text, err)
+	}
+	if line := fake.CommandLines()[0]; line != "git -C /repo --no-pager -c core.quotePath=false log --no-ext-diff --no-textconv -5 --oneline" {
+		t.Errorf("command = %q", line)
+	}
+	if shown, _ := call(context.Background(), "walk_show", json.RawMessage(`{}`)); shown != "shown" || neovimCalls != 1 {
+		t.Errorf("walk_show did not reach Neovim")
 	}
 }

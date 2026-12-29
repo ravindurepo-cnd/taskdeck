@@ -54,6 +54,8 @@ type App struct {
 	askTerminal string
 	// snapshotJobs counts turn snapshots still being taken in the background.
 	snapshotJobs sync.WaitGroup
+	// snapshotLocks holds one lock per task/chat, so one chat's snapshots run one at a time.
+	snapshotLocks sync.Map
 }
 
 // backgroundLock is the open background.lock while this process holds it.

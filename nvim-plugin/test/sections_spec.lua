@@ -31,7 +31,27 @@ diff --git a/app/core.go b/app/core.go
 @@ -3 +3 @@
 ]]
 
+local odd_paths = table.concat({
+  "diff --git a/plain file.go b/plain file.go",
+  "--- a/plain file.go\t",
+  "+++ b/plain file.go\t",
+  "@@ -1 +1 @@",
+  'diff --git "a/it\\"s.go" "b/it\\"s.go"',
+  '--- "a/it\\"s.go"',
+  '+++ "b/it\\"s.go"',
+  "@@ -2 +2 @@",
+  'diff --git "a/caf\\303\\251.go" "b/caf\\303\\251.go"',
+  "new file mode 100644",
+  "--- /dev/null",
+  '+++ "b/caf\\303\\251.go"',
+  "@@ -0,0 +1,2 @@",
+}, "\n")
+
 return {
+  ["paths with spaces quotes and accents are read right"] = function()
+    local paths = vim.tbl_map(function(section) return section.path end, sections.from_diff(odd_paths, 8))
+    assert(vim.deep_equal(paths, { "plain file.go", 'it"s.go', "café.go" }), vim.inspect(paths))
+  end,
   ["merges nearby hunks"] = function()
     local found = sections.from_diff(two_hunks_close, 8)
     assert(#found == 2, "want 2 sections, got " .. #found)
