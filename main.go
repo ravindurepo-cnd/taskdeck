@@ -50,8 +50,10 @@ const usage = `usage:
   taskdeck walk [--task <id>] [--chat <id>] [--mode last|ticket|commit|flow]
                                  walk through a chat's changes in Neovim, with a helper
   taskdeck walk --info --json    the ranges a walkthrough of this folder can show
+  taskdeck home                  the home screen alone, in this terminal
+  taskdeck orca setup            add the taskdeck folder to Orca's left bar (once)
   taskdeck rpc                   serve the board and actions as JSON lines on stdin/stdout
-                                 (for the Orca panel)
+                                 (for the Orca plugin)
   taskdeck sync                  refresh every chat from Claude Code, Orca and transcripts
   taskdeck doctor                check tmux, claude, git; report broken tasks
   taskdeck brief <id>            rewrite the task's brief.md now (park does this when due)

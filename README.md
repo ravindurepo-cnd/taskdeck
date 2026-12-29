@@ -1,34 +1,110 @@
 # taskdeck
 
-A terminal home screen for one person's work: coding tasks that run a Claude Code agent in a
-git worktree, plus plain tasks (emails, reviews, anything else).
+A home screen for one person's work: coding tasks that each run a Claude Code agent in their own
+git worktree, plus plain tasks (emails, reviews, anything else). It ranks everything by whose move
+it is, keeps itself up to date from the agents, and opens the right chat in one keypress. It runs
+in any terminal (inside its own private tmux) and inside Orca, where tasks
+are Orca worktrees and chats are Orca chats.
+
+- [Install](#install)
+- [User guide](#user-guide): [in the terminal](#in-the-terminal), [in Orca](#in-orca), [the home
+  screen](#the-home-screen), [walkthroughs](#walk-through-the-changes), [settings](#settings-taskdeckconfigjson),
+  [when a chat won't open](#when-a-chat-wont-open)
+
+## Install
+
+### What you need
+
+- macOS, with [Homebrew](https://brew.sh)
+- Go 1.24 or newer, git and tmux: `brew install go git tmux`
+- [Claude Code](https://docs.claude.com/en/docs/claude-code) (the `claude` command), signed in
+- Neovim 0.10 or newer, for walkthroughs only: `brew install neovim`
+- Optional: Orca 1.4.326 or newer, to use taskdeck inside Orca
+
+### One command
 
 ```
-go build -o ~/.local/bin/taskdeck .
-taskdeck            # from any terminal; no tmux knowledge needed
-taskdeck help       # the CLI
+git clone https://github.com/ravindurepo-cnd/taskdeck.git ~/Documents/taskdeck && ~/Documents/taskdeck/install.sh
 ```
 
-## How it works
+Then run `taskdeck` in any terminal. Keep the folder: Orca loads the taskdeck plugin from it.
 
-`taskdeck` opens a workspace: a private tmux server (`tmux -L taskdeck`, separate from any
-tmux you use) whose first window is the home screen. Run `taskdeck` again from anywhere to come
-back; `q` on the home screen leaves and keeps everything running.
+`install.sh` does all of this, and is safe to run again:
 
-**A task holds chats.** A code task has a main chat and any number of sub-chats (for example an
-"api fix" and a "backfill" split off the same ticket), each usually in its own worktree.
+1. Checks that go, git, tmux and claude are installed (and says what is missing).
+2. Builds taskdeck into `~/.local/bin/taskdeck`, keeping the old one as
+   `taskdeck.backup-MM-DD-YY`, and warns if `~/.local/bin` is not on your PATH.
+3. Runs `taskdeck skill install`, which teaches Claude Code (and other agents) the taskdeck
+   commands, so a chat can split work or hand off when you ask it to.
+4. Runs `taskdeck doctor` to check the setup.
+5. Restarts the terminal home if it is running, so it uses the new version.
+6. If Orca is installed: runs `taskdeck orca setup` (adds the taskdeck folder to Orca's left bar)
+   and loads the plugin with `orca plugin dev load <folder>/orca-plugin`. **Orca then prints an
+   approval line** (`orca plugin dev load … --approve …`): run it once to turn the plugin on.
+   Orca asks again only when the plugin needs new access. Skip all of this with
+   `install.sh --no-orca`.
 
-**Chats open where you are.** Enter in the terminal home opens a chat in taskdeck's terminal
-window; Enter in the Orca panel opens it in an Orca terminal (which Orca's phone app shows). A
-chat still running in the other place is never opened twice: press `m` to move it here (it stops
-there and resumes here, same conversation; a chat in the middle of working is not moved). A new
-chat an agent starts opens where that agent runs. To force one place, set `"surface"` in
-config.json to `"tmux"` or `"orca"`; the default is `"here"`.
+### Updating
+
+```
+cd ~/Documents/taskdeck && git pull && ./install.sh
+```
+
+In Orca, close the "taskdeck home" tab and press ⌘⇧H to start it again on the new version.
+
+### Uninstalling
+
+```
+rm ~/.local/bin/taskdeck ~/.local/bin/taskdeck.backup-*
+orca plugin dev unload ~/Documents/taskdeck/orca-plugin   # if you used Orca
+tmux -L taskdeck kill-server                              # stops taskdeck's chats too
+```
+
+Your tasks and settings stay in `~/.taskdeck` until you delete that folder. Worktrees and Claude
+Code transcripts are never touched.
+
+## User guide
+
+### In the terminal
+
+Run `taskdeck` from any terminal. It opens a workspace: a private tmux server (`tmux -L
+taskdeck`, separate from any tmux you use) whose first window is the home screen. Each chat gets
+its own window. Run `taskdeck` again from anywhere to come back; `q` on the home screen leaves and
+keeps everything running. No tmux knowledge is needed.
 
 Inside a chat, a slim bar at the bottom always shows **⌂ Home**, **⏸ Park** and **✓ Done**, plus
 how many tasks need you. Click them, or press `Ctrl-b h`, `Ctrl-b P`, `Ctrl-b D`.
 
-## The home screen
+### In Orca
+
+After the install (and approving the plugin), Orca's left bar has a **.taskdeck** entry; its "taskdeck home" tab is the same home screen as in the terminal. Each code task is an Orca
+worktree and its chats are Orca's chats, in the Chat or CLI view your Orca setting picks.
+
+- **⌘⇧H** anywhere in Orca (or clicking "N need you" in the status bar) shows the home with its
+  keys working at once. **⌘⇧W** in a worktree opens that chat's walkthrough as a tab.
+- **One tab per chat.** Enter on a chat switches to its tab, found by Orca's own ids, even after
+  Orca restarts. A chat that is not running reopens in a terminal tab (Orca continues
+  conversations only there). Orca cannot switch to a Chat-view tab by command, so for one taskdeck
+  shows its worktree and you click the tab.
+- **In step both ways.** Chats you start in Orca in a task's worktree join that task. The first
+  time, the home lists Orca's worktrees that belong to no task: for each, choose Bring in, Delete
+  or Ignore with ←→, then Enter (every row starts on Leave, so Enter alone changes nothing). `O`
+  lists them again, and the header counts them. A worktree removed in Orca moves its task to
+  history; a chat closed in Orca is retired.
+- **Done** removes a finished task's worktree only when nothing is unsaved or unpushed, and
+  otherwise asks. **X** deletes a task and its worktree after a confirmation that names what it
+  loses. Neither ever removes a project's own checkout or a folder another task uses.
+- **✦ Ask** opens as an Orca chat in the .taskdeck entry.
+- **Alerts** come as Orca notifications; they cannot be clicked through, so they name ⌘⇧H.
+- The plugin runs taskdeck from `~/.local/bin/taskdeck`; change that in the plugin's settings.
+
+**Chats open where you are.** Enter in the terminal home opens a chat in a tmux window; Enter in
+Orca's home opens it in Orca. A chat still running in the other place is never opened twice:
+press `m` to move it here (it stops there and resumes here, same conversation; a chat in the
+middle of working is not moved). A new chat an agent starts opens where that agent runs. To force
+one place, set `"surface"` in config.json to `"tmux"` or `"orca"`; the default is `"here"`.
+
+### The home screen
 
 The list is grouped by whose move it is:
 
@@ -42,8 +118,8 @@ The list is grouped by whose move it is:
 - **PARKED**: set aside on purpose, optionally until a wake time.
 
 The card on the right says why the selected task is where it is, with its status, next action,
-its **Chats** (`v` shows retired ones), a **Summary** (its brief) and recent activity. Hover a row to preview its card. Everything is
-clickable; click a selected row again to open it.
+its **Chats** (`v` shows retired ones), a **Summary** (its brief) and recent activity. Hover a row
+to preview its card. Everything is clickable; click a selected row again to open it.
 
 | Key | Does |
 |---|---|
@@ -53,21 +129,24 @@ clickable; click a selected row again to open it.
 | `u` | update: say what happened in plain words, or pick Mine / Wait 15m / Wait 1h / Tomorrow |
 | `e` | details: title, next action, due date, priority |
 | `p` | park, with an optional note and wake time (an empty note uses the agent's last message) |
-| `d` | done: archive (asks first; worktree and chat history stay on disk) |
+| `d` | done: archive (asks first; in Orca it also removes a clean worktree) |
+| `X` | delete the task (asks first; in Orca it also removes its worktree) |
 | `n` | flag or unflag as your move (on a chat row: that chat) |
 | `s` | new chat for this task, from a short brief, in its own worktree or this folder |
 | `h` | hand off: a fresh chat from a brief replaces the chat (taskdeck writes the brief if you leave it empty) |
+| `w` | walk through the chat's changes |
 | `x` | on a chat row: retire the chat (its transcript and worktree stay) |
-| `m` | move a chat here (on a task row: its main chat), for a chat running in Orca |
+| `m` | move a chat here (on a task row: its main chat) when it runs in the other place |
 | `l` | chats: open one of the task's chats, or file another chat under it (paste a session id to find one) |
 | `a` | new task (a code task creates a branch, worktree and chat) |
 | `i` | import an existing worktree (also the **⇣ Import** button) |
-| `c` | open or close the assistant beside the list (also `Ctrl-b a`); `C` clears it |
+| `O` | in Orca: sort Orca's worktrees that are not in taskdeck |
+| `c` | Ask: open or close the assistant (also `Ctrl-b a`); `C` clears it |
 | `/` | search; `esc` clears |
 | `r` | refresh now |
 | `q` | leave the workspace (agents keep running) |
 
-## How tasks keep themselves up to date
+### How tasks keep themselves up to date
 
 - **Chat state comes from the agent tools**: `claude agents --json` (working, blocked and on
   what, done), Orca's agent states for chats in Orca, and the transcript as a last resort.
@@ -92,7 +171,7 @@ clickable; click a selected row again to open it.
 Times can be typed as `thu 09:00`, `tomorrow`, `+2h`, `12/10/26 09:00` or `2026-12-10 09:00`.
 Dates are shown as MM/DD/YY.
 
-## Splitting work, new tickets, handoffs
+### Splitting work, new tickets, handoffs
 
 Agents do this for you through the `taskdeck` command (run `taskdeck skill install` once to teach
 Claude Code and other agents): ask the chat to "split this into the api fix and the backfill" or
@@ -116,49 +195,15 @@ child workspace of the task's main workspace. A new ticket branches from `--base
 
 **Orca:** taskdeck writes each task's status and next action into its Orca workspace comment
 (only when it changes), sets the workspace's unread dot once per new need, and marks it completed
-when the task is done. It never clears the dot. To see the whole list on your phone, open a
-terminal tab in an Orca folder workspace named "taskdeck" and run `taskdeck home` in it.
+when the task is done. It never clears the dot.
 
-`taskdeck rpc` serves the same board and actions as JSON lines on stdin and stdout, for the Orca
-panel that is coming next.
+### Walk through the changes
 
-## taskdeck inside Orca
-
-In Orca, taskdeck uses Orca's own pieces: a task is an Orca worktree in the left bar, and its
-chats are Orca's chats, in the Chat or CLI view your Orca setting picks. The home screen is the
-same program as the terminal home, in one tab of a "taskdeck" entry at the top of the left bar.
-
-Set it up once:
-
-```
-taskdeck orca setup                                   # adds the taskdeck folder to Orca's left bar
-orca plugin dev load ~/Documents/taskdeck/orca-plugin  # Orca asks you to approve it
-```
-
-- **⌘⇧H** (or clicking "N need you" in the status bar) shows the home tab with the keys working
-  at once. **⌘⇧W** in a worktree opens that chat's walkthrough as a tab, or goes back to it;
-  quitting the walkthrough closes its tab and returns to the chat.
-- **One tab per chat.** Opening a chat switches to its tab, found by Orca's own ids, even after
-  Orca restarts. A chat whose conversation is not running reopens in a terminal tab (Orca
-  continues conversations only there). Orca cannot switch to a Chat-view tab by command, so for
-  one taskdeck shows its worktree and you click the tab.
-- **In step both ways.** Chats you start in Orca in a task's worktree join that task. The first
-  time, the home lists Orca's worktrees that belong to no task: bring each in, delete it, or
-  ignore it for good (`O` lists them again; the header counts them). A worktree removed in Orca
-  moves its task to history; a chat closed in Orca is retired.
-- **Done** removes a finished task's worktree only when nothing is unsaved or unpushed, and
-  otherwise asks. **X** deletes a task and its worktree after a confirmation that names what it
-  loses.
-- **✦ Ask** opens as an Orca chat in the taskdeck entry.
-- **Alerts** come as Orca notifications; they cannot be clicked through, so they name ⌘⇧H.
-- The plugin finds taskdeck at `~/.local/bin/taskdeck`; change it under the plugin's settings.
-
-## Walk through the changes
-
-Press `w` on a code task or chat (the home screen or the Orca panel), or from inside a chat
-press Ctrl-b then `W` or click "⌕ Walk" in the status bar. Neovim opens on that chat's folder
-with a helper beside the code. Pressing it again (say after Ctrl-b `h` to go home) goes back to
-the walkthrough that is already open. Pick what to look at:
+Press `w` on a code task or chat on the home screen. From inside a chat, press Ctrl-b then `W`
+(or click "⌕ Walk" in the status bar) in the terminal, or ⌘⇧W in Orca. Neovim opens on that chat's folder
+with a helper beside the code. Pressing it again (say after going home) goes back to the
+walkthrough that is already open. In Orca the walkthrough is a tab of the chat's worktree, and
+quitting it closes the tab and returns to the chat. Pick what to look at:
 
 1. What the agent changed in its last turn
 2. Everything on this ticket (since the branch started)
@@ -209,7 +254,7 @@ last turn" needs two finished turns: taskdeck saves a snapshot of the folder eac
 finishes one (under `refs/taskdeck/snapshots/`, the newest 20 per chat; your files and staging
 are not touched).
 
-## Notifications
+### Notifications
 
 - **Your Orca and Claude Code alerts keep working:** the workspace passes Orca's hook variables
   and terminal bells through to every chat.
@@ -218,7 +263,7 @@ are not touched).
   in Orca, Orca sends the "agent finished" alert itself (desktop and phone), so taskdeck doesn't.
 - Turn them off with `"notifications": false` in `~/.taskdeck/config.json`.
 
-## Bringing in existing work
+### Bringing in existing work
 
 Click **⇣ Import** (or press `i`): it lists the worktrees of your last-used repo that aren't tasks
 yet, with how many Claude chats each has. Type to search, pick one, press Import. Change the repo
@@ -233,7 +278,7 @@ Adopt links the worktree's Claude Code sessions, writes a brief from the newest 
 the task from its real last activity. It only reads the worktree and the transcripts. Where
 Claude Code keeps transcripts, and how that was verified, is in `docs/claude-code-paths.md`.
 
-## Settings (`~/.taskdeck/config.json`)
+### Settings (`~/.taskdeck/config.json`)
 
 `stale_after_default` (24h), `brief_every_turns` (5), `tmux_session` (taskdeck), `claude_bin`
 (claude), `default_repo`, `mouse` (true), `notifications` (true), `auto_summary` (true),
@@ -242,7 +287,18 @@ Claude Code keeps transcripts, and how that was verified, is in `docs/claude-cod
 `resume_max_age` (72h) mark **⇢ Handoff (suggested)** on a chat that has grown that long or old.
 Prompts and preferences live in `~/.taskdeck/prompts/`.
 
-## Trade-offs to know
+### When a chat won't open
+
+- **"…is open outside this workspace"**: the conversation ran somewhere else within the last 3
+  minutes (another terminal, Orca, or Claude's background). taskdeck waits so two agents never
+  write one conversation; try again in a few minutes, or finish it where it runs.
+- **"…runs in tmux / in Orca; press m"**: it is open in the other place. `m` moves it here.
+- **`agent_session_ownership_unknown`** (Orca): Orca still counts a closed tab as the owner of
+  the conversation, and refuses to resume it anywhere else. Quit and reopen Orca, or type
+  `claude --resume <session id>` yourself in a tab of that worktree.
+- `taskdeck doctor` checks the setup and lists broken tasks.
+
+### Trade-offs to know
 
 - **Selecting text in a chat:** clickable bar buttons need tmux's mouse mode. In a chat, a plain
   drag selects through tmux and copies to the clipboard. Hold Option while dragging for your
