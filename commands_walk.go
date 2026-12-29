@@ -21,15 +21,17 @@ type walkArguments struct {
 	ChatID string
 	Mode   string
 	Info   bool
+	// Orca runs the walkthrough in an Orca tab that closes itself when Neovim quits.
+	Orca bool
 }
 
 func parseWalk(arguments []string) (walkArguments, error) {
-	line, err := parseCommandLine(arguments, []string{"task", "chat", "mode"}, []string{"info", "json"})
+	line, err := parseCommandLine(arguments, []string{"task", "chat", "mode"}, []string{"info", "json", "orca"})
 	if err != nil {
 		return walkArguments{}, err
 	}
 	parsed := walkArguments{TaskID: line.values["task"], ChatID: line.values["chat"], Mode: line.values["mode"],
-		Info: line.switches["info"]}
+		Info: line.switches["info"], Orca: line.switches["orca"]}
 	switch parsed.Mode {
 	case "", "last", "ticket", "commit", "flow":
 	default:
@@ -96,8 +98,27 @@ func runWalk(application *app.App, arguments []string) int {
 	if err := os.Chdir(launch.Directory); err != nil {
 		return fail(err)
 	}
+	if parsed.Orca {
+		return walkInOrcaTab(application, caller, neovim, launch)
+	}
 	err = syscall.Exec(neovim, launch.Command, append(os.Environ(), launch.Environment...))
 	return fail(fmt.Errorf("could not start Neovim: %w", err))
+}
+
+// walkInOrcaTab runs Neovim in this Orca tab and, when it quits, returns to the chat's tab and
+// closes this one, so no empty terminal is left behind.
+func walkInOrcaTab(application *app.App, caller app.Caller, neovim string, launch app.WalkLaunch) int {
+	process := exec.Command(neovim, launch.Command[1:]...)
+	process.Env = append(os.Environ(), launch.Environment...)
+	process.Stdin, process.Stdout, process.Stderr = os.Stdin, os.Stdout, os.Stderr
+	runErr := process.Run()
+	if err := application.FinishWalkInOrca(context.Background(), caller.Task.ID, caller.Chat.ID, os.Getenv("ORCA_PANE_KEY")); err != nil {
+		return fail(err)
+	}
+	if runErr != nil {
+		return fail(fmt.Errorf("Neovim stopped: %w", runErr))
+	}
+	return 0
 }
 
 // runWalkTools serves a walkthrough helper's tools: pointing, for the Neovim at --socket, and

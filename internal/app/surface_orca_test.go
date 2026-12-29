@@ -16,6 +16,7 @@ import (
 
 // fakeOrcaHost answers orca commands like Orca 1.4.326 did on 12/29/26.
 type fakeOrcaHost struct {
+	repos     string
 	terminals string
 	places    map[string]string
 	launched  string
@@ -40,6 +41,8 @@ func (host *fakeOrcaHost) respond(command runner.Command) (string, error) {
 		return host.created, nil
 	case "worktree ps":
 		return "", errors.New("not asked in these tests")
+	case "repo list":
+		return `{"ok":true,"result":{"repos":[` + host.repos + `]}}`, nil
 	}
 	return `{"ok":true,"result":{}}`, nil
 }

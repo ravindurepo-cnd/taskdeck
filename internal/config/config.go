@@ -314,6 +314,11 @@ type State struct {
 	OrcaIgnored []string `json:"orca_ignored,omitempty"`
 	// OrcaChecklistDone is set once the person sorted Orca's worktrees the first time.
 	OrcaChecklistDone bool `json:"orca_checklist_done,omitempty"`
+	// OrcaHomePane is the pane key of the home's tab in Orca.
+	OrcaHomePane string `json:"orca_home_pane,omitempty"`
+	// AskOrcaSession and AskOrcaPane are where Ask lives in Orca (a chat, or a terminal's pane).
+	AskOrcaSession string `json:"ask_orca_session,omitempty"`
+	AskOrcaPane    string `json:"ask_orca_pane,omitempty"`
 }
 
 // LoadState reads state.json; a missing or unreadable file is an empty state.

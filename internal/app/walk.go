@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"taskdeck/internal/orca"
 	"taskdeck/internal/store"
 	"taskdeck/internal/tmux"
 )
@@ -228,21 +227,8 @@ func (app *App) OpenWalk(ctx context.Context, taskID, chatID string) (string, er
 	title := "⌕ " + caller.Task.Title
 	back := "back to the walkthrough of " + caller.Task.Title
 	if app.chosenSurface(ctx).Name() == store.SurfaceOrca {
-		home, found := app.orcaHomeFor(ctx, folder)
-		if !found {
-			return "", errors.New("Orca has no workspace for " + folder + "; add the folder to Orca, or walk through from the terminal home")
-		}
-		if terminals, err := app.Orca.Terminals(ctx, home); err == nil {
-			for _, terminal := range terminals {
-				if terminal.Title == title {
-					return back, app.Orca.SwitchTo(ctx, terminal.Handle)
-				}
-			}
-		}
-		if _, err := app.Orca.CreateTerminal(ctx, home, title, orca.InFolder(folder, command), true); err != nil {
-			return "", err
-		}
-		return "walking through " + caller.Task.Title, nil
+		opened, err := app.OpenWalkTab(ctx, caller.Task.ID, caller.Chat.ID)
+		return opened.Message, err
 	}
 	walk := caller.Task.ID + "/" + caller.Chat.ID
 	if windowID, found, _ := app.Tmux.FindWalkWindow(ctx, walk); found {

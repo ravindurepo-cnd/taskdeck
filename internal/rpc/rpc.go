@@ -19,6 +19,8 @@ type Engine interface {
 	Refresh(ctx context.Context) (app.Board, error)
 	Now() time.Time
 	OpenChat(ctx context.Context, taskID, chatID string) (string, error)
+	OpenHome(ctx context.Context) (string, error)
+	WalkHere(ctx context.Context, path string) (app.WalkOpened, error)
 	OpenTask(ctx context.Context, taskID string) (string, error)
 	MoveChat(ctx context.Context, taskID, chatID string) (string, error)
 	OpenWalk(ctx context.Context, taskID, chatID string) (string, error)
@@ -60,6 +62,7 @@ type params struct {
 	Next         *string `json:"next"`
 	Due          string  `json:"due"`
 	Priority     int     `json:"priority"`
+	Path         string  `json:"path"`
 }
 
 // Server answers one face over JSON lines and pushes it messages; see Serve.
@@ -196,6 +199,12 @@ func (served *Server) dispatch(ctx context.Context, method string, given params)
 		return messageResult(engine.MoveChat(ctx, given.Task, given.Chat))
 	case "walk.open":
 		return messageResult(engine.OpenWalk(ctx, given.Task, given.Chat))
+	case "home.open":
+		handle, err := engine.OpenHome(ctx)
+		return map[string]string{"terminal": handle}, err
+	case "walk.here":
+		opened, err := engine.WalkHere(ctx, given.Path)
+		return map[string]string{"message": opened.Message, "terminal": opened.Terminal}, err
 	case "task.toggleNeed":
 		return messageResult(engine.ToggleTaskNeed(ctx, given.Task))
 	case "chat.new":

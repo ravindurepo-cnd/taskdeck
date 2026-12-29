@@ -74,6 +74,16 @@ func (engine *fakeEngine) OpenTask(_ context.Context, taskID string) (string, er
 	engine.record("task.open", taskID, "")
 	return "opened", nil
 }
+func (engine *fakeEngine) OpenHome(context.Context) (string, error) {
+	engine.record("home.open", "", "")
+	return "term_home", nil
+}
+
+func (engine *fakeEngine) WalkHere(_ context.Context, path string) (app.WalkOpened, error) {
+	engine.record("walk.here", path, "")
+	return app.WalkOpened{Message: "walking through Track 860", Terminal: "term_walk"}, nil
+}
+
 func (engine *fakeEngine) OpenWalk(_ context.Context, taskID, chatID string) (string, error) {
 	engine.record("walk.open", taskID, chatID)
 	return "walking through", nil
@@ -255,6 +265,25 @@ func TestNewMethodsReachTheEngine(t *testing.T) {
 	defer engine.mutex.Unlock()
 	want := []string{"task.open t1 ", "chat.move t1 c2", "task.toggleNeed t1 "}
 	if strings.Join(engine.calls, "|") != strings.Join(want, "|") {
+		t.Errorf("calls = %q", engine.calls)
+	}
+}
+
+func TestHomeOpenAndWalkHereReachTheEngine(t *testing.T) {
+	engine := &fakeEngine{board: boardWithChatRows()}
+	send, next, stop := serve(t, engine, time.Hour)
+	defer stop()
+	send(`{"id":1,"method":"home.open","params":{}}`)
+	if response := nextResponse(next, 1); fmt.Sprint(response["result"]) != "map[terminal:term_home]" {
+		t.Errorf("home.open = %v", response)
+	}
+	send(`{"id":2,"method":"walk.here","params":{"path":"/w/track"}}`)
+	if response := nextResponse(next, 2); fmt.Sprint(response["result"]) != "map[message:walking through Track 860 terminal:term_walk]" {
+		t.Errorf("walk.here = %v", response)
+	}
+	engine.mutex.Lock()
+	defer engine.mutex.Unlock()
+	if strings.Join(engine.calls, "|") != "home.open  |walk.here /w/track " {
 		t.Errorf("calls = %q", engine.calls)
 	}
 }

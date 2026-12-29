@@ -140,6 +140,14 @@ func firstParagraph(brief string) string {
 	return strings.Join(lines, " ")
 }
 
+func (engine appEngine) OpenHome(ctx context.Context) (string, error) {
+	return engine.application.OrcaHome(ctx)
+}
+
+func (engine appEngine) WalkHere(ctx context.Context, path string) (app.WalkOpened, error) {
+	return engine.application.WalkHere(ctx, path)
+}
+
 func (engine appEngine) OpenAssistant(ctx context.Context) error {
 	if engine.application.Here == store.SurfaceOrca {
 		return engine.application.OpenAssistantInOrca(ctx, false)

@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"os"
-	"taskdeck/internal/orca"
 	"time"
 
 	"taskdeck/internal/claude"
 	"taskdeck/internal/config"
+	"taskdeck/internal/orca"
+	"taskdeck/internal/store"
 )
 
 // assistantIdleLimit is how long the assistant chat may sit quiet before it starts over.
@@ -52,8 +53,12 @@ func (app *App) AssistantOpen(ctx context.Context) bool {
 }
 
 // ToggleAssistant opens the assistant beside the home screen, resuming its chat unless it has
-// been quiet for 30 minutes, or closes it when it is open. It reports whether it is now open.
+// been quiet for 30 minutes, or closes it when it is open. It reports whether it is now open. In
+// Orca it shows Ask as an Orca chat instead.
 func (app *App) ToggleAssistant(ctx context.Context) (bool, error) {
+	if app.Here == store.SurfaceOrca {
+		return true, app.OpenAssistantInOrca(ctx, false)
+	}
 	homeID, paneID, open, err := app.assistantPane(ctx)
 	if err != nil {
 		return false, err
@@ -128,30 +133,30 @@ func (app *App) assistantCommand(fresh bool) []string {
 	return app.claudeCommand(append(arguments, "--session-id", state.AssistantSession)...)
 }
 
-// OpenAssistantInOrca opens the assistant in an Orca terminal titled "✦ Ask" in the Orca
-// workspace that contains the taskdeck folder, starting it fresh when asked; an open one is
-// brought to the front instead of opening another.
+// OpenAssistantInOrca shows Ask in Orca: an Orca chat in the taskdeck folder, in the view the
+// person's Chat | CLI setting picks, with the assistant's instructions as its first message. An
+// open Ask is brought back (Orca cannot switch to a chat-view tab, so for one it shows the
+// taskdeck folder); fresh starts a new one.
 func (app *App) OpenAssistantInOrca(ctx context.Context, fresh bool) error {
-	home, found := app.orcaHomeFor(ctx, app.Home)
-	if !found {
-		return errors.New("Add the folder ~/.taskdeck to Orca to use Ask here")
+	if err := app.requireTaskdeckFolder(ctx); err != nil {
+		return err
 	}
-	if app.askTerminal != "" {
-		if terminals, err := app.Orca.Terminals(ctx, home); err == nil {
-			for _, terminal := range terminals {
-				if terminal.Handle != app.askTerminal {
-					continue
-				}
-				if !fresh {
-					return app.Orca.SwitchTo(ctx, terminal.Handle)
-				}
-				_ = app.Orca.CloseTerminal(ctx, terminal.Handle)
+	state := config.LoadState(app.Home)
+	if !fresh {
+		surface := orcaSurface{app: app}
+		ask := store.Chat{Directory: app.Home, OrcaHome: app.Home, OrcaSession: state.AskOrcaSession, OrcaPane: state.AskOrcaPane}
+		if place, found := surface.find(ctx, ask); found {
+			if place.chatView {
+				return app.Orca.ActivateWorktree(ctx, app.Home)
 			}
+			return app.Orca.SwitchTo(ctx, place.terminal.Handle)
 		}
 	}
-	terminal, err := app.Orca.CreateTerminal(ctx, home, "✦ Ask", orca.InFolder(app.Home, app.assistantCommand(fresh)), true)
-	if err == nil {
-		app.askTerminal = terminal.Handle
+	launched, err := app.Orca.LaunchAgent(ctx, orca.LaunchRequest{Agent: store.AgentClaude, WorktreePath: app.Home,
+		Prompt: assistantInstructions + "\n\nSay in one short line what you can help with.", Focus: true})
+	if err != nil {
+		return err
 	}
-	return err
+	state.AskOrcaSession, state.AskOrcaPane = launched.SessionID, launched.PaneKey
+	return config.SaveState(app.Home, state)
 }

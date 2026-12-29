@@ -85,25 +85,11 @@ func TestWriteBackSkipsSharedWorkspaces(t *testing.T) {
 	}
 }
 
-func TestAskOpensInOrcaFromThePanel(t *testing.T) {
-	application := newTestApp(t)
-	answerOrcaWorkspaces(application, filepath.Dir(application.Home))
-	if err := application.OpenAssistantInOrca(context.Background(), false); err != nil {
-		t.Fatal(err)
-	}
-	create, created := fakeRunnerOf(application).Find("orca terminal create")
-	if !created || valueAfter(create.Arguments, "--worktree") != "path:"+filepath.Dir(application.Home) ||
-		valueAfter(create.Arguments, "--title") != "✦ Ask" || !strings.Contains(create.String(), "--focus") ||
-		!strings.HasPrefix(valueAfter(create.Arguments, "--command"), `'sh' '-c' 'cd "$0" && exec "$@"' '`+application.Home+`'`) {
-		t.Errorf("create = %s", create.String())
-	}
-}
-
 func TestAskWithoutAnOrcaWorkspaceSaysWhatToAdd(t *testing.T) {
 	application := newTestApp(t)
 	answerOrcaWorkspaces(application)
 	if err := application.OpenAssistantInOrca(context.Background(), false); err == nil ||
-		err.Error() != "Add the folder ~/.taskdeck to Orca to use Ask here" {
+		err.Error() != "Add the taskdeck folder to Orca first: run taskdeck orca setup" {
 		t.Errorf("err = %v", err)
 	}
 }

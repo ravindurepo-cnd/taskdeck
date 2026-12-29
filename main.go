@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"taskdeck/internal/app"
+	"taskdeck/internal/store"
 	"taskdeck/internal/timeutil"
 	"taskdeck/internal/tui"
 )
@@ -72,6 +73,9 @@ func run(arguments []string) int {
 		return fail(err)
 	}
 	defer application.WaitForSnapshots()
+	if os.Getenv("ORCA_PANE_KEY") != "" {
+		application.Here = store.SurfaceOrca
+	}
 	if len(arguments) == 0 {
 		return runWorkspace(application)
 	}
@@ -113,6 +117,8 @@ func run(arguments []string) int {
 		return runRpc(application, rest)
 	case "walk":
 		return runWalk(application, rest)
+	case "orca":
+		return runOrca(application, rest)
 	case "sync":
 		return runSync(application)
 	case "doctor":
