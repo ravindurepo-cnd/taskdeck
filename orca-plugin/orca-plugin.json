@@ -1,0 +1,20 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "taskdeck",
+  "name": "taskdeck",
+  "version": "0.1.0",
+  "description": "Your tasks and their agent chats, ranked by what needs you.",
+  "engines": { "orca": ">=1.4.291" },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [{ "id": "home", "title": "taskdeck", "icon": "layers", "entry": "src/panel.ts", "ui": "html", "whenHidden": "keep" }],
+    "commands": [{ "id": "taskdeck.open", "title": "taskdeck: Show home" }],
+    "statusBarItems": [{ "id": "needs-you", "text": "taskdeck", "icon": "bell", "tooltip": "Open taskdeck", "command": "taskdeck.open" }],
+    "events": [{ "on": "agent.status.changed" }, { "on": "workspace.changed" }, { "on": "workspace.created" }, { "on": "workspace.removed" }],
+    "settings": [{ "key": "taskdeckPath", "title": "taskdeck program", "type": "string", "default": "~/.local/bin/taskdeck" }]
+  },
+  "capabilities": [{ "kind": "workspace:read" }, { "kind": "agent:read" }, { "kind": "settings:own" }, { "kind": "notifications:show" }]
+}
