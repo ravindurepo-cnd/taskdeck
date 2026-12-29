@@ -186,6 +186,12 @@ func (app *App) discoveryDirectories(task store.Task, chats []store.Chat) []stri
 }
 
 func (app *App) placeDiscoveredSession(task store.Task, chats []store.Chat, info claude.ChatInfo) []store.Chat {
+	if pending := pendingChatIn(chats, info.ResumeDir); pending >= 0 {
+		chat := &chats[pending]
+		chat.SessionID, chat.SessionPending = info.SessionID, false
+		app.logEvent(task.ID, "chat_linked", map[string]any{"chat": chat.ID, "session_id": info.SessionID})
+		return chats
+	}
 	firstActivity := info.ModTime
 	if summary, err := app.summaries.read(info.Path); err == nil && !summary.FirstActivity.IsZero() {
 		firstActivity = summary.FirstActivity
@@ -210,6 +216,21 @@ func (app *App) placeDiscoveredSession(task store.Task, chats []store.Chat, info
 	}
 	app.logEvent(task.ID, "chat_found", map[string]any{"chat": sub.ID, "session_id": info.SessionID})
 	return append(chats, sub)
+}
+
+// pendingChatIn is the index of the earliest live chat in directory that Orca started and whose
+// Claude session is not linked yet; -1 when there is none.
+func pendingChatIn(chats []store.Chat, directory string) int {
+	found := -1
+	for index, chat := range chats {
+		if chat.Retired || !chat.SessionPending || comparablePath(chat.Directory) != comparablePath(directory) {
+			continue
+		}
+		if found < 0 || chat.Created.Before(chats[found].Created) {
+			found = index
+		}
+	}
+	return found
 }
 
 // chatEndedBefore is the index of the live chat in directory whose session has ended (no

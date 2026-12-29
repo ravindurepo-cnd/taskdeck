@@ -47,6 +47,8 @@ func flowFixture(t *testing.T, surface string, orcaUp bool) (*App, *store.Task, 
 				return `{"ok":true,"result":{"terminals":[]}}`, nil
 			case "terminal create":
 				return `{"ok":true,"result":{"terminal":{"handle":"term_new"}}}`, nil
+			case "agent launch":
+				return `{"ok":true,"result":{"outcome":{"kind":"terminal","handle":"term_new","paneKey":"tab-n:leaf-n"}}}`, nil
 			}
 			return `{"ok":true,"result":{}}`, nil
 		}
@@ -95,8 +97,12 @@ func TestNewChatInOrcaIsAChildWorkspace(t *testing.T) {
 		valueAfter(create.Arguments, "--name") != "api-fix" || valueAfter(create.Arguments, "--repo") != "path:"+*task.Repo {
 		t.Errorf("create = %s", create.String())
 	}
-	if chat.Directory != *task.Repo+"-api-fix" || chat.OrcaWorkspace == "" || chat.Surface != store.SurfaceOrca || chat.OrcaTerminal != "term_new" {
+	if chat.Directory != *task.Repo+"-api-fix" || chat.OrcaWorkspace == "" || chat.Surface != store.SurfaceOrca || chat.OrcaPane != "tab-n:leaf-n" ||
+		!chat.SessionPending {
 		t.Errorf("chat = %+v", chat)
+	}
+	if launched, found := fakeRunnerOf(application).Find("orca agent launch"); !found || valueAfter(launched.Arguments, "--worktree") != "path:"+chat.Directory {
+		t.Errorf("launch = %v", fakeRunnerOf(application).CommandLines())
 	}
 }
 

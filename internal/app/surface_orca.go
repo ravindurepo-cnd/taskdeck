@@ -10,69 +10,86 @@ import (
 	"taskdeck/internal/store"
 )
 
-// orcaSurface runs each chat in a terminal of the Orca workspace for its folder, so Orca tracks
-// its agent and Orca's phone app shows it.
+// orcaSurface runs each chat as Orca's own: a chat or a terminal agent in the Orca workspace for
+// its folder, so Orca tracks it, its phone app shows it, and the person's Chat | CLI setting
+// decides how a new one looks.
 type orcaSurface struct {
 	app *App
 }
 
 func (surface orcaSurface) Name() string { return store.SurfaceOrca }
 
-// terminal finds the chat's Orca terminal: the one it was last opened in, while that terminal
-// still exists, else the only terminal running its agent when no other chat shares the folder.
-// Orca's handles change when it restarts and agents rewrite tab titles, so neither alone is
-// trusted.
-func (surface orcaSurface) terminal(ctx context.Context, task store.Task, chat store.Chat) (orca.Terminal, bool) {
-	terminals, err := surface.app.Orca.Terminals(ctx, valueOr(chat.OrcaHome, chat.Directory))
+// orcaPlace is where a chat is open in Orca: a terminal, or a tab of Orca's chat view.
+type orcaPlace struct {
+	terminal orca.Terminal
+	chatView bool
+	worktree string
+}
+
+// find looks for the chat's tab by Orca's lasting ids: its pane key, else its Orca session (which
+// also finds a chat-view tab). Chats saved before panes were kept fall back to their handle, which
+// is only good until Orca restarts.
+func (surface orcaSurface) find(ctx context.Context, chat store.Chat) (orcaPlace, bool) {
+	home := valueOr(chat.OrcaHome, chat.Directory)
+	terminals, listErr := surface.app.Orca.Terminals(ctx, home)
+	if listErr == nil {
+		for _, terminal := range terminals {
+			if (chat.OrcaPane != "" && terminal.PaneKey == chat.OrcaPane) ||
+				(chat.OrcaPane == "" && chat.OrcaTerminal != "" && terminal.Handle == chat.OrcaTerminal) {
+				return orcaPlace{terminal: terminal, worktree: home}, true
+			}
+		}
+	}
+	if chat.OrcaSession == "" {
+		return orcaPlace{}, false
+	}
+	places, err := surface.app.Orca.AgentPlaces(ctx, chat.OrcaSession)
 	if err != nil {
-		return orca.Terminal{}, false
+		return orcaPlace{}, false
 	}
-	for _, terminal := range terminals {
-		if chat.OrcaTerminal != "" && terminal.Handle == chat.OrcaTerminal {
-			return terminal, true
+	for _, place := range places {
+		if place.Kind == "chat" {
+			return orcaPlace{chatView: true, worktree: valueOr(place.WorktreePath, home)}, true
+		}
+		for _, terminal := range terminals {
+			if terminal.PaneKey == place.PaneKey {
+				return orcaPlace{terminal: terminal, worktree: home}, true
+			}
 		}
 	}
-	if !ownsItsWorkspace(chat) {
-		return orca.Terminal{}, false
-	}
-	chats, _ := surface.app.loadChats(task.ID)
-	if liveChatsPerDirectory(chats)[comparablePath(chat.Directory)] != 1 {
-		return orca.Terminal{}, false
-	}
-	var running []orca.Terminal
-	for _, terminal := range terminals {
-		if terminal.AgentIdentity == valueOr(chat.Agent, store.AgentClaude) {
-			running = append(running, terminal)
-		}
-	}
-	if len(running) == 1 {
-		return running[0], true
-	}
-	return orca.Terminal{}, false
+	return orcaPlace{}, false
 }
 
-// Holds reports whether the chat has an Orca terminal; an Orca terminal goes away with its agent.
-func (surface orcaSurface) Holds(ctx context.Context, task store.Task, chat store.Chat) bool {
-	return surface.IsOpen(ctx, task, chat)
-}
-
-// IsOpen reports whether the chat's Orca terminal exists.
-func (surface orcaSurface) IsOpen(ctx context.Context, task store.Task, chat store.Chat) bool {
-	_, found := surface.terminal(ctx, task, chat)
+// Holds reports whether the chat has a tab in Orca.
+func (surface orcaSurface) Holds(ctx context.Context, _ store.Task, chat store.Chat) bool {
+	_, found := surface.find(ctx, chat)
 	return found
 }
 
-// Open brings the chat's terminal to the front, or opens a terminal running startCommand in the
-// Orca workspace for its folder: the folder itself when Orca made it or lists it, else the
-// deepest workspace containing it, where the command first changes into the folder.
+// IsOpen reports whether the chat has a tab in Orca.
+func (surface orcaSurface) IsOpen(ctx context.Context, task store.Task, chat store.Chat) bool {
+	return surface.Holds(ctx, task, chat)
+}
+
+// Open brings the chat's tab to the front; Orca cannot switch to a chat-view tab by command, so
+// for one it shows the chat's worktree. A closed chat with a conversation resumes in a terminal
+// (Orca continues conversations only there); a new conversation starts as Orca's own agent, in the
+// view the person's setting picks, its Claude session linked once its transcript appears. A
+// folder inside a workspace other chats share gets a terminal that first changes into it.
 func (surface orcaSurface) Open(ctx context.Context, task store.Task, chat store.Chat, startCommand []string, focus bool) (OpenedChat, error) {
-	if terminal, found := surface.terminal(ctx, task, chat); found {
+	if place, found := surface.find(ctx, chat); found {
+		if place.chatView {
+			_ = surface.app.Orca.ActivateWorktree(ctx, place.worktree)
+			return OpenedChat{Existing: true, Description: "in Orca's chat view: click its tab in " + filepath.Base(place.worktree),
+				OrcaHome: chat.OrcaHome}, nil
+		}
 		if focus {
-			if err := surface.app.Orca.SwitchTo(ctx, terminal.Handle); err != nil {
+			if err := surface.app.Orca.SwitchTo(ctx, place.terminal.Handle); err != nil {
 				return OpenedChat{}, err
 			}
 		}
-		return OpenedChat{Description: "existing Orca terminal", Terminal: terminal.Handle, OrcaHome: chat.OrcaHome}, nil
+		return OpenedChat{Existing: true, Description: "existing Orca terminal", Terminal: place.terminal.Handle,
+			OrcaPane: place.terminal.PaneKey, OrcaKind: "terminal", OrcaHome: chat.OrcaHome}, nil
 	}
 	home, found := chat.Directory, chat.OrcaWorkspace != ""
 	if !found {
@@ -82,15 +99,41 @@ func (surface orcaSurface) Open(ctx context.Context, task store.Task, chat store
 		return OpenedChat{}, fmt.Errorf("Orca has no workspace for %s; add the folder to Orca, or open the chat from the terminal home",
 			chat.Directory)
 	}
+	ownFolder := comparablePath(home) == comparablePath(chat.Directory)
+	if prompt, fresh := freshStart(startCommand); fresh && ownFolder {
+		launched, err := surface.app.Orca.LaunchAgent(ctx, orca.LaunchRequest{Agent: valueOr(chat.Agent, store.AgentClaude),
+			WorktreePath: home, Prompt: prompt, Focus: focus})
+		if err != nil {
+			return OpenedChat{}, err
+		}
+		return OpenedChat{Description: "new Orca " + launched.Kind, Terminal: launched.Handle, OrcaPane: launched.PaneKey,
+			OrcaSession: launched.SessionID, OrcaKind: launched.Kind, OrcaHome: home, SessionPending: true}, nil
+	}
 	command := startCommand
-	if comparablePath(home) != comparablePath(chat.Directory) {
+	if !ownFolder {
 		command = orca.InFolder(chat.Directory, startCommand)
 	}
 	terminal, err := surface.app.Orca.CreateTerminal(ctx, home, chatWindowTitle(task, chat), command, focus)
 	if err != nil {
 		return OpenedChat{}, err
 	}
-	return OpenedChat{Description: "new Orca terminal", Terminal: terminal.Handle, OrcaHome: home}, nil
+	return OpenedChat{Description: "new Orca terminal", Terminal: terminal.Handle, OrcaPane: terminal.PaneKey, OrcaKind: "terminal",
+		OrcaHome: home}, nil
+}
+
+// freshStart reports whether command starts a new conversation (an agent's start command, with
+// --session-id) and the first prompt it carries after "--".
+func freshStart(command []string) (string, bool) {
+	fresh := false
+	for index, word := range command {
+		if word == "--session-id" {
+			fresh = true
+		}
+		if word == "--" && index+1 < len(command) {
+			return command[index+1], fresh
+		}
+	}
+	return "", fresh
 }
 
 // ownsItsWorkspace reports whether the chat's folder is its Orca workspace, rather than a folder
@@ -123,20 +166,12 @@ func (app *App) orcaHomeFor(ctx context.Context, directory string) (string, bool
 	return best, best != ""
 }
 
-// Close closes the terminal taskdeck last opened the chat in, stopping its agent. A terminal
-// found only by its agent is never closed: it may belong to another chat.
+// Close closes the chat's terminal tab, stopping its agent. A chat-view chat is left to Orca,
+// which has no command to close one.
 func (surface orcaSurface) Close(ctx context.Context, _ store.Task, chat store.Chat) error {
-	if chat.OrcaTerminal == "" {
+	place, found := surface.find(ctx, chat)
+	if !found || place.chatView {
 		return nil
 	}
-	terminals, err := surface.app.Orca.Terminals(ctx, valueOr(chat.OrcaHome, chat.Directory))
-	if err != nil {
-		return err
-	}
-	for _, terminal := range terminals {
-		if terminal.Handle == chat.OrcaTerminal {
-			return surface.app.Orca.CloseTerminal(ctx, terminal.Handle)
-		}
-	}
-	return nil
+	return surface.app.Orca.CloseTab(ctx, place.terminal.Handle)
 }

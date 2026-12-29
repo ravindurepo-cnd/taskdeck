@@ -14,7 +14,7 @@ import (
 
 // orcaTerminalFor is orca terminal list answering one claude terminal in folder.
 func orcaTerminalFor(folder string) string {
-	return `{"ok":true,"result":{"terminals":[{"handle":"term_1","worktreePath":"` + folder + `","agentIdentity":"claude"}]}}`
+	return `{"ok":true,"result":{"terminals":[{"handle":"term_1","tabId":"tab-1","leafId":"leaf-1","worktreePath":"` + folder + `","agentIdentity":"claude"}]}}`
 }
 
 const noOrcaTerminals = `{"ok":true,"result":{"terminals":[]}}`
@@ -56,7 +56,9 @@ func TestTerminalOpensAnOrcaChatInTheTerminal(t *testing.T) {
 
 func TestTerminalNeverOpensAChatRunningInOrcaTwice(t *testing.T) {
 	application := newTestApp(t)
-	task, mainFolder := codeTaskWithMainChat(t, application, false, func(chat *store.Chat) { chat.Surface = store.SurfaceOrca })
+	task, mainFolder := codeTaskWithMainChat(t, application, false, func(chat *store.Chat) {
+		chat.Surface, chat.OrcaPane = store.SurfaceOrca, "tab-1:leaf-1"
+	})
 	answerOrcaAndTmux(application, newFakeTmuxServer(), true, orcaTerminalFor(mainFolder))
 	_, err := application.OpenChat(context.Background(), task.ID, "c1", true)
 	if err == nil || err.Error() != `"main" is running in Orca; press m to move it here` {

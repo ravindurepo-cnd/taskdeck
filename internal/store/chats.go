@@ -51,17 +51,25 @@ type Chat struct {
 	OrcaHome         string     `json:"orca_home,omitempty"`
 	Snapshots        []Snapshot `json:"snapshots,omitempty"`
 	OrcaTerminal     string     `json:"orca_terminal,omitempty"`
-	BriefPath        string     `json:"brief_path,omitempty"`
-	State            string     `json:"state,omitempty"`
-	WaitingFor       string     `json:"waiting_for,omitempty"`
-	LastActivity     time.Time  `json:"last_activity"`
-	StatusLine       string     `json:"status_line,omitempty"`
-	NextAction       string     `json:"next_action,omitempty"`
-	WhoseMove        string     `json:"whose_move,omitempty"`
-	WaitingOn        string     `json:"waiting_on,omitempty"`
-	CheckBackAt      *time.Time `json:"check_back_at,omitempty"`
-	NeedsMe          bool       `json:"needs_me,omitempty"`
-	ReadingBasedOn   time.Time  `json:"reading_based_on,omitempty"`
+	// OrcaPane, OrcaSession and OrcaKind say where the chat lives in Orca by Orca's own lasting
+	// ids: a terminal's pane key, or a chat-view session; OrcaKind is "terminal" or "chat".
+	OrcaPane    string `json:"orca_pane,omitempty"`
+	OrcaSession string `json:"orca_session,omitempty"`
+	OrcaKind    string `json:"orca_kind,omitempty"`
+	// SessionPending marks a chat Orca started, whose Claude session is linked once its
+	// transcript appears in the chat's folder.
+	SessionPending bool       `json:"session_pending,omitempty"`
+	BriefPath      string     `json:"brief_path,omitempty"`
+	State          string     `json:"state,omitempty"`
+	WaitingFor     string     `json:"waiting_for,omitempty"`
+	LastActivity   time.Time  `json:"last_activity"`
+	StatusLine     string     `json:"status_line,omitempty"`
+	NextAction     string     `json:"next_action,omitempty"`
+	WhoseMove      string     `json:"whose_move,omitempty"`
+	WaitingOn      string     `json:"waiting_on,omitempty"`
+	CheckBackAt    *time.Time `json:"check_back_at,omitempty"`
+	NeedsMe        bool       `json:"needs_me,omitempty"`
+	ReadingBasedOn time.Time  `json:"reading_based_on,omitempty"`
 }
 
 func (store *Store) chatsPath(taskID string) string {

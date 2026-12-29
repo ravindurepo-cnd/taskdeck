@@ -48,19 +48,11 @@ func (app *App) MoveChatHere(ctx context.Context, taskID, chatID string) (Resume
 	return result, err
 }
 
-// stopWhereItRuns closes the chat's window or Orca terminal and waits briefly for its agent to
-// exit, reporting whether it has. In Orca a terminal found only by its agent kind is closed only
-// when the chat's own session runs, so another conversation in that workspace is never stopped.
+// stopWhereItRuns closes the chat's window or Orca tab and waits briefly for its agent to exit,
+// reporting whether it has. Orca tabs are found only by the chat's own lasting ids, so another
+// conversation in that workspace is never stopped.
 func (app *App) stopWhereItRuns(ctx context.Context, task store.Task, chat store.Chat, place Surface) (bool, error) {
-	if orcaPlace, isOrca := place.(orcaSurface); isOrca {
-		terminal, found := orcaPlace.terminal(ctx, task, chat)
-		ownTerminal := found && chat.OrcaTerminal != "" && terminal.Handle == chat.OrcaTerminal
-		if found && (ownTerminal || app.isSessionRunning(ctx, chat.SessionID)) {
-			if err := app.Orca.CloseTerminal(ctx, terminal.Handle); err != nil {
-				return false, err
-			}
-		}
-	} else if err := place.Close(ctx, task, chat); err != nil {
+	if err := place.Close(ctx, task, chat); err != nil {
 		return false, err
 	}
 	deadline := time.Now().Add(stopWaitLimit)

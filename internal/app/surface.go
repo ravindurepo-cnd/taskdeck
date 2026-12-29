@@ -29,6 +29,14 @@ type OpenedChat struct {
 	WindowID    string
 	Terminal    string
 	OrcaHome    string
+	// Existing is set when the chat was already open and was only brought to the front.
+	Existing bool
+	// OrcaPane, OrcaSession and OrcaKind are where Orca holds the chat; SessionPending says Orca
+	// started a new conversation whose Claude session is linked later.
+	OrcaPane       string
+	OrcaSession    string
+	OrcaKind       string
+	SessionPending bool
 }
 
 // orcaCheckInterval is how long one answer about whether Orca is running is trusted.
@@ -180,24 +188,31 @@ func (app *App) openChat(ctx context.Context, taskID, chatID string, focus, afte
 		return ResumeResult{}, err
 	}
 	description := started
-	if opened.Description == "existing window" || opened.Description == "existing Orca terminal" {
+	if opened.Existing || opened.Description == "existing window" {
 		description, planned = opened.Description, chat
 	}
 	chat, err = app.changeChat(task.ID, chat.ID, func(current *store.Chat) error {
 		current.SessionID, current.PreviousSessions = planned.SessionID, planned.PreviousSessions
 		current.Surface = surface.Name()
-		if opened.Terminal != "" {
-			current.OrcaTerminal = opened.Terminal
-		}
-		if opened.OrcaHome != "" {
-			current.OrcaHome = opened.OrcaHome
-		}
+		saveOrcaPlace(current, opened)
 		return nil
 	})
 	if err != nil {
 		return ResumeResult{}, err
 	}
 	return app.finishOpening(ctx, task, chat, surface, opened, description)
+}
+
+// saveOrcaPlace records where Orca holds a chat it just opened.
+func saveOrcaPlace(chat *store.Chat, opened OpenedChat) {
+	chat.OrcaTerminal = valueOr(opened.Terminal, chat.OrcaTerminal)
+	chat.OrcaHome = valueOr(opened.OrcaHome, chat.OrcaHome)
+	chat.OrcaPane = valueOr(opened.OrcaPane, chat.OrcaPane)
+	chat.OrcaSession = valueOr(opened.OrcaSession, chat.OrcaSession)
+	chat.OrcaKind = valueOr(opened.OrcaKind, chat.OrcaKind)
+	if opened.SessionPending {
+		chat.SessionPending = true
+	}
 }
 
 // finishOpening unparks the task and reports where the chat is.
@@ -266,10 +281,9 @@ func (app *App) startChat(ctx context.Context, task store.Task, chat store.Chat,
 	if err != nil {
 		return chat, opened, err
 	}
-	if opened.Terminal != "" || opened.OrcaHome != "" {
+	if opened.Terminal != "" || opened.OrcaHome != "" || opened.OrcaPane != "" || opened.OrcaSession != "" {
 		if chat, err = app.changeChat(task.ID, chat.ID, func(current *store.Chat) error {
-			current.OrcaTerminal = valueOr(opened.Terminal, current.OrcaTerminal)
-			current.OrcaHome = valueOr(opened.OrcaHome, current.OrcaHome)
+			saveOrcaPlace(current, opened)
 			return nil
 		}); err != nil {
 			return chat, opened, err
