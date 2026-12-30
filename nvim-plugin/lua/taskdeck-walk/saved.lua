@@ -1,5 +1,6 @@
 -- Saved walkthroughs: each part's card (keyed by what its code says), the places reached from it,
--- and the helper's conversation, so a walkthrough opened again shows what was explained before.
+-- where the person was in each view, and the helper's conversation, so a walkthrough opened again
+-- shows what was explained before.
 local M = {}
 
 --- The saved walkthrough at path, or nil when there is none or it cannot be read.
@@ -49,7 +50,8 @@ function M.write(path, walk)
     table.insert(tour, { path = stop.path, start_line = stop.start_line, end_line = stop.end_line, title = stop.title })
   end
   local data = { version = 1, session_id = walk.session_id, session_started = walk.session_started == true, tour = tour,
-    work_folder = walk.work_folder, cards = cards, places = walk.places or {}, explained = explained_count(walk.chat.cards),
+    work_folder = walk.work_folder, cards = cards, places = walk.places or {}, views = walk.views or {},
+    explained = explained_count(walk.chat.cards),
     updated = os.date("!%Y-%m-%dT%H:%M:%SZ") }
   vim.fn.mkdir(vim.fs.dirname(path), "p")
   pcall(vim.fn.writefile, { vim.json.encode(data) }, path)

@@ -15,14 +15,18 @@ M.settings_path = vim.fn.stdpath("state") .. "/taskdeck-walk.json"
 
 local section_namespace = vim.api.nvim_create_namespace("taskdeck_walk_section")
 local walk_counter = 0
-local pick, close_view
+local pick, close_view, show_tour_old_side
 
 local choices = {
   { mode = "last", label = "What the agent changed in its last turn" },
   { mode = "ticket", label = "Everything on this ticket (since the branch started)" },
   { mode = "commit", label = "Changes since the last commit" },
-  { mode = "flow", label = "How the code works (no diff)" },
+  { mode = "flow", label = "How the code works (a tour of the code)" },
 }
+--- Each view's short name, for the code's top bar and the chat's button.
+local view_names = { last = "Last turn", ticket = "This ticket", commit = "Since the last commit", flow = "How the code works" }
+--- What each range view's old side shows.
+local old_side_names = { last = "before the agent's last turn", ticket = "where the branch started", commit = "the last commit" }
 local range_starts = { last = "lastTurnFrom", ticket = "ticketFrom", commit = "commitFrom" }
 local missing_ranges = { last = "No earlier turn recorded yet", ticket = "No base branch found for this ticket",
   commit = "There is no commit here yet" }
@@ -187,6 +191,46 @@ local function set_diff(walk, on)
   end
 end
 
+--- The view the person is in: a range (last, ticket, commit) or the code tour (flow).
+local function current_view(walk)
+  return walk.mode == "normal" and "flow" or walk.range_mode
+end
+
+--- What is remembered for a view: where the person was in it and whether its old side shows.
+local function view_state(walk, view)
+  walk.views[view] = walk.views[view] or {}
+  return walk.views[view]
+end
+
+--- Whether the view shows the old code beside the new: on for the ranges, off for the tour,
+--- until \d says otherwise.
+local function old_shown(walk, view)
+  local remembered = walk.views[view]
+  if remembered and remembered.old ~= nil then
+    return remembered.old
+  end
+  return view ~= "flow"
+end
+
+--- Remembers where the person is in the current view, so coming back to it resumes there.
+local function remember_position(walk)
+  local remembered = view_state(walk, current_view(walk))
+  if walk.mode == "normal" then
+    remembered.stop_index = walk.stop_index
+  else
+    remembered.index = walk.index
+  end
+end
+
+--- Closes the old code's window, leaving the code alone on the left.
+local function close_old_side(walk)
+  set_diff(walk, false)
+  if walk.windows.before and vim.api.nvim_win_is_valid(walk.windows.before) then
+    vim.api.nvim_win_close(walk.windows.before, true)
+  end
+  walk.windows.before, walk.buffers.before = nil, nil
+end
+
 --- A read-only scratch buffer for text that is not a file on disk.
 local function scratch_buffer(name, lines, filetype)
   local buffer = vim.api.nvim_create_buf(false, true)
@@ -198,14 +242,14 @@ local function scratch_buffer(name, lines, filetype)
   return buffer
 end
 
---- Makes sure the "before" window exists, left of the code.
+--- Makes sure the old code's window exists, right of the code: the newest code is on the left.
 local function ensure_before_window(walk)
   if walk.windows.before and vim.api.nvim_win_is_valid(walk.windows.before) then
     return
   end
   local return_to = vim.api.nvim_get_current_win()
   vim.api.nvim_set_current_win(walk.windows.after)
-  vim.cmd("leftabove vsplit")
+  vim.cmd("rightbelow vsplit")
   walk.windows.before = vim.api.nvim_get_current_win()
   if vim.api.nvim_win_is_valid(return_to) then
     vim.api.nvim_set_current_win(return_to)
@@ -240,18 +284,25 @@ local function show_section(walk, quiet)
   walk.position = nil
   local section = walk.sections[walk.index]
   local filetype = vim.filetype.match({ filename = section.path }) or ""
-  ensure_before_window(walk)
+  local view = current_view(walk)
+  local with_old = old_shown(walk, view)
   set_diff(walk, false)
-  local before_lines = section.kind == "added" and { "(a new file)" } or diff.before_lines(walk.root, walk.from, section.path)
-  walk.buffers.before = scratch_buffer(string.format("walk://%d/before/%d/%s", walk.id, walk.index, section.path), before_lines, filetype)
-  vim.api.nvim_win_set_buf(walk.windows.before, walk.buffers.before)
+  if with_old then
+    ensure_before_window(walk)
+    local before_lines = section.kind == "added" and { "(a new file)" } or diff.before_lines(walk.root, walk.from, section.path)
+    walk.buffers.before = scratch_buffer(string.format("walk://%d/before/%d/%s", walk.id, walk.index, section.path), before_lines, filetype)
+    vim.api.nvim_win_set_buf(walk.windows.before, walk.buffers.before)
+  else
+    close_old_side(walk)
+    walk.buffers.before = nil
+  end
   if section.kind == "deleted" then
     walk.buffers.after = scratch_buffer(string.format("walk://%d/deleted/%d/%s", walk.id, walk.index, section.path), { "(this file was deleted)" })
     vim.api.nvim_win_set_buf(walk.windows.after, walk.buffers.after)
   else
     show_file(walk, section.path)
   end
-  if section.kind == "change" then
+  if section.kind == "change" and with_old then
     set_diff(walk, true)
   end
   clear_marks()
@@ -259,11 +310,15 @@ local function show_section(walk, quiet)
   mark_lines(walk.buffers.before, section.old_start, section.old_count)
   mark_lines(walk.buffers.after, section.new_start, section.new_count)
   local line = walk.line_mode and (section.new_start + walk.line - 1) or section.new_start
-  place_cursor(walk.windows.before, math.max(section.old_start, 1))
+  if with_old then
+    place_cursor(walk.windows.before, math.max(section.old_start, 1))
+    vim.wo[walk.windows.before].winbar = " " .. old_side_names[view]
+  end
   place_cursor(walk.windows.after, math.max(line, 1))
-  vim.wo[walk.windows.before].winbar = " before"
   local title = string.format("Section %d of %d · %s", walk.index, #walk.sections, section.path)
-  set_code_bar(walk, title)
+  walk.old_on = with_old
+  set_code_bar(walk, view_names[view] .. " · " .. title)
+  remember_position(walk)
   layout.show_card(walk, section.key, title)
   if quiet then
     return
@@ -280,6 +335,52 @@ local function show_section(walk, quiet)
   end
 end
 
+--- Where the code tour's old side compares from: where the branch started, else the last
+--- commit; with its name and the moment it stands for. nil when there is neither.
+local function tour_base(walk)
+  local info = walk.info or {}
+  if info.ticketFrom and info.ticketFrom ~= "" then
+    return info.ticketFrom, "where the branch started", "the branch started"
+  end
+  if info.commitFrom and info.commitFrom ~= "" then
+    return info.commitFrom, "the last commit", "the last commit"
+  end
+  return nil, "", ""
+end
+
+--- Shows a tour stop's file as it was where the branch started, beside the code, when \d asks
+--- for it and the file changed since; returns a note for the code's top bar otherwise.
+show_tour_old_side = function(walk, stop)
+  set_diff(walk, false)
+  if not old_shown(walk, "flow") then
+    close_old_side(walk)
+    return ""
+  end
+  local base, base_name, since = tour_base(walk)
+  if not base then
+    close_old_side(walk)
+    return " · nothing to compare with"
+  end
+  local relative = stop.path:sub(1, #walk.root + 1) == walk.root .. "/" and stop.path:sub(#walk.root + 2) or stop.path
+  local full = walk.root .. "/" .. relative
+  local old_lines = diff.before_lines(walk.root, base, relative)
+  if vim.deep_equal(old_lines, vim.fn.readfile(full)) then
+    close_old_side(walk)
+    return " · unchanged since " .. since
+  end
+  ensure_before_window(walk)
+  local filetype = vim.filetype.match({ filename = relative }) or ""
+  local shown_lines = #old_lines > 0 and old_lines or { "(a new file since " .. since .. ")" }
+  walk.buffers.before = scratch_buffer(string.format("walk://%d/tour-before/%d/%s", walk.id, walk.stop_index, relative), shown_lines, filetype)
+  vim.api.nvim_win_set_buf(walk.windows.before, walk.buffers.before)
+  vim.wo[walk.windows.before].winbar = " " .. base_name
+  if #old_lines > 0 then
+    set_diff(walk, true)
+  end
+  place_cursor(walk.windows.before, stop.start_line)
+  return ""
+end
+
 --- Shows the current stop of a tour and, unless quiet, asks the helper to explain it.
 local function show_stop(walk, quiet)
   local stop = walk.stops[walk.stop_index]
@@ -287,12 +388,8 @@ local function show_stop(walk, quiet)
     return
   end
   walk.position = nil
-  set_diff(walk, false)
-  if walk.windows.before and vim.api.nvim_win_is_valid(walk.windows.before) then
-    vim.api.nvim_win_close(walk.windows.before, true)
-  end
-  walk.windows.before = nil
   local buffer = show_file(walk, stop.path)
+  local compared = show_tour_old_side(walk, stop)
   clear_marks()
   tools.clear()
   mark_lines(buffer, stop.start_line, stop.end_line - stop.start_line + 1)
@@ -300,7 +397,9 @@ local function show_stop(walk, quiet)
   place_cursor(walk.windows.after, line)
   local title = string.format("Stop %d of %d · %s · %s", walk.stop_index, #walk.stops, stop.title,
     vim.fn.fnamemodify(vim.api.nvim_buf_get_name(buffer), ":~:."))
-  set_code_bar(walk, title)
+  walk.old_on = old_shown(walk, "flow")
+  set_code_bar(walk, view_names.flow .. " · " .. title .. compared)
+  remember_position(walk)
   layout.show_card(walk, stop.key, title)
   if quiet then
     return
@@ -449,11 +548,22 @@ local function prepare_stops(walk, stops)
   return checked
 end
 
---- Starts normal mode on a tour's stops.
-local function enter_normal(walk, stops)
+--- Starts normal mode on a tour's stops, at stop_index when given (a saved tour opened again).
+local function enter_normal(walk, stops, stop_index)
   walk.stops = prepare_stops(walk, stops)
-  walk.mode, walk.stop_index, walk.line, walk.line_mode = "normal", 1, 1, false
+  walk.mode, walk.line, walk.line_mode = "normal", 1, false
+  walk.stop_index = (stop_index and walk.stops[stop_index]) and stop_index or 1
   show_stop(walk)
+end
+
+--- The code tour before it has stops: a card asking what to walk through.
+local function show_tour_start(walk)
+  walk.mode, walk.line, walk.line_mode = "normal", 1, false
+  close_old_side(walk)
+  clear_marks()
+  set_code_bar(walk, view_names.flow .. " · ask what to walk through")
+  layout.show_card(walk, "tour:start", "How the code works")
+  layout.add(walk, "note", "What should I walk you through? For example: how the changes on this ticket fit together. Press \\a to ask.")
 end
 
 --- Reads the helper's tour answer (a JSON array, possibly with text around it) into stops; falls
@@ -696,6 +806,150 @@ function M.new_tour()
   request_tour(walk, string.format("start from %s lines %d-%d.", place.path, place.start_line, place.end_line), place)
 end
 
+--- Shows or hides the old code beside the new in the current view (\\d), keeping the place.
+function M.toggle_old()
+  local walk = state.current
+  if not walk then return end
+  local view = current_view(walk)
+  view_state(walk, view).old = not old_shown(walk, view)
+  if walk.mode == "diff" and walk.sections then
+    show_section(walk, true)
+  elseif walk.stops and #walk.stops > 0 then
+    show_stop(walk, true)
+  else
+    notify(old_shown(walk, view) and "The old side shows once there is a tour." or "Old side off.")
+  end
+  save_walk(walk)
+end
+
+--- Reads a range's sections and makes it the walkthrough's range; false (after saying why)
+--- when the range is missing or has no changes.
+local function load_range(walk, view)
+  local from = walk.info[range_starts[view]]
+  if not from or from == "" then
+    notify(missing_ranges[view])
+    return false
+  end
+  local found, failure = diff.sections(walk.root, from)
+  if not found then
+    notify("Could not read the changes: " .. tostring(failure))
+    return false
+  end
+  if #found == 0 then
+    notify("No changes in this range")
+    return false
+  end
+  diff.add_section_keys(walk.root, from, found)
+  for _, section in ipairs(found) do
+    if section.kind ~= "deleted" then
+      walk.step_places[section.key] = { path = walk.root .. "/" .. section.path, first = section.new_start,
+        last = section.new_start + math.max(section.new_count, 1) - 1 }
+    end
+  end
+  walk.range_mode, walk.from, walk.sections = view, from, found
+  return true
+end
+
+--- Goes to another of the four views in the same walkthrough, where the person left it.
+function M.switch_view(view)
+  local walk = state.current
+  if not walk or view == current_view(walk) then return end
+  if view == "flow" then
+    if walk.stops and #walk.stops > 0 then
+      enter_normal(walk, walk.stops, view_state(walk, "flow").stop_index)
+    elseif walk.mode == "diff" and walk.sections and walk.sections[walk.index] then
+      M.new_tour()
+    else
+      show_tour_start(walk)
+    end
+    return
+  end
+  if view ~= walk.range_mode and not load_range(walk, view) then
+    return
+  end
+  local index = view_state(walk, view).index
+  walk.mode, walk.line, walk.line_mode = "diff", 1, false
+  walk.index = (index and walk.sections[index]) and index or 1
+  show_section(walk)
+end
+
+--- The view menu's lines: the four views, ● for the one the person is in and ✓ for those
+--- started, then starting the current view over. views and current describe a walkthrough not
+--- yet open (from its save file).
+local function menu_items(views, current, with_start_over)
+  local items = {}
+  for _, choice in ipairs(choices) do
+    local mark = choice.mode == current and "●" or ((views and views[choice.mode]) and "✓" or " ")
+    table.insert(items, { action = "view", view = choice.mode, label = mark .. " " .. choice.label })
+  end
+  if with_start_over then
+    table.insert(items, { action = "start_over", label = "↺ Start over this view (forget its explanations)" })
+  end
+  return items
+end
+
+--- The view menu's lines for the open walkthrough.
+function M.view_menu_items()
+  local walk = state.current
+  if not walk then return {} end
+  return menu_items(walk.views, current_view(walk), true)
+end
+
+--- The view menu (\\m): go to another view, or start this one over.
+function M.views()
+  local walk = state.current
+  if not walk then return end
+  vim.ui.select(M.view_menu_items(), { prompt = "Walk through", format_item = function(item) return item.label end }, function(item)
+    if not item then
+      return
+    end
+    if item.action == "start_over" then
+      M.start_over()
+    else
+      M.switch_view(item.view)
+    end
+  end)
+end
+
+--- Starts the current view over: its explanations, the places reached from them and where the
+--- person was are forgotten (the code tour also forgets its stops), and it begins again.
+function M.start_over()
+  local walk = state.current
+  if not walk then return end
+  local view = current_view(walk)
+  local forgotten = {}
+  if view == "flow" then
+    for _, stop in ipairs(walk.stops or {}) do forgotten[stop.key] = true end
+    forgotten["tour:start"] = true
+  else
+    for _, section in ipairs(walk.sections or {}) do forgotten[section.key] = true end
+  end
+  for key in pairs(forgotten) do
+    local card = walk.chat.cards[key]
+    if card then
+      card.messages, card.asked, card.done, card.status = {}, {}, {}, nil
+    end
+    walk.places[key] = nil
+  end
+  walk.queue = vim.tbl_filter(function(turn) return not forgotten[turn.card] end, walk.queue)
+  if walk.running and forgotten[walk.running.card] and walk.helper and walk.helper.alive() then
+    walk.running.discard = true
+    walk.helper.interrupt()
+  end
+  local old = walk.views[view] and walk.views[view].old
+  walk.views[view] = old ~= nil and { old = old } or nil
+  walk.line, walk.line_mode = 1, false
+  if view == "flow" then
+    walk.stops, walk.saved_tour, walk.stop_index = {}, nil, 1
+    show_tour_start(walk)
+  else
+    walk.index = 1
+    show_section(walk)
+  end
+  save_walk(walk)
+  notify("Started " .. view_names[view] .. " over.")
+end
+
 --- The chat beside the code, or floating at the right edge.
 function M.toggle_float()
   local walk = state.current
@@ -841,7 +1095,8 @@ local walk_keys = {
   ["\\s"] = M.stop_answer,
   ["\\r"] = M.redo,
   ["\\t"] = M.new_tour,
-  ["\\m"] = M.toggle_mode,
+  ["\\m"] = M.views,
+  ["\\d"] = M.toggle_old,
   ["\\f"] = M.toggle_float,
   ["\\h"] = M.toggle_hidden,
   ["\\q"] = function() M.close() end,
@@ -892,18 +1147,12 @@ local function start_view(walk, mode)
   walk.remember_place = function()
     return { mode = walk.mode, index = walk.index, stop_index = walk.stop_index }
   end
-  walk.leave_diff = function()
-    set_diff(walk, false)
-    if walk.windows.before and vim.api.nvim_win_is_valid(walk.windows.before) then
-      vim.api.nvim_win_close(walk.windows.before, true)
-    end
-    walk.windows.before = nil
-  end
+  walk.leave_diff = function() close_old_side(walk) end
   walk.navigator_options = function() return navigator_options(walk) end
   walk.is_own_place = function(path, first, last) return is_own_place(walk, walk.chat.current, path, first, last) end
   walk.record_place = function(path, first, last, note) record_place(walk, path, first, last, note) end
   walk.navigate_at = M.navigator_click
-  if mode == "diff" then
+  if mode == "diff" and old_shown(walk, walk.range_mode) then
     ensure_before_window(walk)
   end
   layout.show(walk)
@@ -925,20 +1174,21 @@ local function start_view(walk, mode)
   set_keys(walk)
   start_helper(walk)
   if mode == "diff" then
-    walk.mode, walk.index, walk.line, walk.line_mode = "diff", 1, 1, false
+    local index = (walk.views[walk.range_mode] or {}).index
+    walk.mode, walk.line, walk.line_mode = "diff", 1, false
+    walk.index = (index and walk.sections[index]) and index or 1
     show_section(walk)
   else
-    walk.mode, walk.stops, walk.stop_index, walk.line, walk.line_mode = "normal", {}, 1, 1, false
-    layout.show_card(walk, "tour:start", "How the code works")
-    layout.add(walk, "note", "What should I walk you through? For example: how the changes on this ticket fit together. Press \\a to ask.")
+    walk.stops, walk.stop_index = {}, 1
+    show_tour_start(walk)
   end
 end
 
---- Offers the four views.
-pick = function(options)
-  vim.ui.select(choices, { prompt = "Walk through", format_item = function(choice) return choice.label end }, function(choice)
-    if choice then
-      M.open(choice.mode, options)
+--- Offers the four views, ✓ marking those started before (views, from the save file).
+pick = function(options, views)
+  vim.ui.select(menu_items(views, nil, false), { prompt = "Walk through", format_item = function(item) return item.label end }, function(item)
+    if item then
+      M.open(item.view, options)
     end
   end)
 end
@@ -956,17 +1206,18 @@ function M.open(mode, options)
     notify("Could not start the walkthrough: " .. tostring(problem))
     return
   end
+  local root = diff.root(info.folder)
+  local save_file = info.saveFile or (vim.fn.stdpath("state") .. "/taskdeck-walk/saved/" .. vim.fn.sha256(root):sub(1, 16) .. ".json")
+  local saved_walk = saved.read(save_file)
+  local saved_views = saved_walk and type(saved_walk.views) == "table" and saved_walk.views or {}
   if not vim.tbl_contains({ "last", "ticket", "commit", "flow" }, mode) then
-    pick(options)
+    pick(options, saved_views)
     return
   end
   walk_counter = walk_counter + 1
-  local root = diff.root(info.folder)
   local walk = { id = walk_counter, info = info, folder = root, root = root, back_stack = {},
     options = options, session_id = new_session_id(), queue = {}, tour_text = "", places = {}, step_places = {}, range_mode = mode,
-    launched_alone = vim.env.TASKDECK_WALK_LAUNCHED == "1" }
-  walk.save_file = info.saveFile or (vim.fn.stdpath("state") .. "/taskdeck-walk/saved/" .. vim.fn.sha256(root):sub(1, 16) .. ".json")
-  local saved_walk = saved.read(walk.save_file)
+    launched_alone = vim.env.TASKDECK_WALK_LAUNCHED == "1", save_file = save_file, views = vim.deepcopy(saved_views) }
   if saved_walk then
     walk.session_id, walk.session_started = saved_walk.session_id or walk.session_id, saved_walk.session_started == true
     walk.work_folder, walk.places, walk.saved_cards = saved_walk.work_folder, saved_walk.places or {}, saved_walk.cards
@@ -976,35 +1227,14 @@ function M.open(mode, options)
   if mode == "flow" then
     start_view(walk, "normal")
     if walk.saved_tour and #walk.saved_tour > 0 then
-      enter_normal(walk, walk.saved_tour)
+      enter_normal(walk, walk.saved_tour, (walk.views.flow or {}).stop_index)
     end
     return
   end
-  local from = info[range_starts[mode]]
-  if not from or from == "" then
-    notify(missing_ranges[mode])
-    pick(options)
+  if not load_range(walk, mode) then
+    pick(options, saved_views)
     return
   end
-  local found, failure = diff.sections(walk.root, from)
-  if not found then
-    notify("Could not read the changes: " .. tostring(failure))
-    pick(options)
-    return
-  end
-  if #found == 0 then
-    notify("No changes in this range")
-    pick(options)
-    return
-  end
-  diff.add_section_keys(walk.root, from, found)
-  for _, section in ipairs(found) do
-    if section.kind ~= "deleted" then
-      walk.step_places[section.key] = { path = walk.root .. "/" .. section.path, first = section.new_start,
-        last = section.new_start + math.max(section.new_count, 1) - 1 }
-    end
-  end
-  walk.from, walk.sections = from, found
   walk.stops, walk.stop_index = prepare_stops(walk, walk.saved_tour), 1
   start_view(walk, "diff")
 end
@@ -1065,8 +1295,8 @@ end
 
 --- Clicks on the chat's button bar: previous, next, float or side, diff or normal, hide.
 _G.taskdeck_walk_click = function(button)
-  local actions = { M.previous, M.next, M.toggle_float, M.toggle_mode, M.toggle_hidden, M.toggle_lines, M.back, M.stop_answer,
-    M.toggle_hidden, M.redo }
+  local actions = { M.previous, M.next, M.toggle_float, M.views, M.toggle_hidden, M.toggle_lines, M.back, M.stop_answer,
+    M.toggle_hidden, M.redo, M.toggle_old }
   local action = actions[button]
   if action then
     vim.schedule(action)

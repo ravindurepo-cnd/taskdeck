@@ -120,10 +120,9 @@ end
 --- The button bar at the top of the chat. When the panel is too narrow, the buttons on the right
 --- are cut first (%<), so Prev and Next always show.
 function M.button_bar(walk)
-  local mode = walk.mode == "normal" and "Diff·[Normal]" or "[Diff]·Normal"
   local place = walk.layout == "float" and "Side" or "Float"
-  return table.concat({ M.button(1, "‹ Prev"), M.button(2, "Next ›"), "%<" .. M.button(4, mode), M.button(6, "Lines", walk.line_mode),
-    M.button(8, "■ Stop"), M.button(10, "↻ Redo"), M.button(3, place), M.button(5, "Hide") }, " ")
+  return table.concat({ M.button(1, "‹ Prev"), M.button(2, "Next ›"), "%<" .. M.button(4, "☰ Views"), M.button(11, "Old side", walk.old_on),
+    M.button(6, "Lines", walk.line_mode), M.button(8, "■ Stop"), M.button(10, "↻ Redo"), M.button(3, place), M.button(5, "Hide") }, " ")
 end
 
 --- Sets the chat windows' look.

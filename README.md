@@ -211,12 +211,22 @@ quitting it closes the tab and returns to the chat. Pick what to look at:
 1. What the agent changed in its last turn
 2. Everything on this ticket (since the branch started)
 3. Changes since the last commit
-4. How the code works (no diff; the helper plans a short tour)
+4. How the code works (a tour of the code)
 
-The changes view steps through only what changed; "how the code works" is a tour the helper
-plans of the code's flow, which may include code that did not change. The tour is kept, so
-switching between the two is instant; `\t` plans a new one. The old and new code sit side by
-side. The helper explains each part in a few short sentences
+The first three step through only what changed; "how the code works" is a tour the helper
+plans of the code's flow, which may include code that did not change. `\t` plans a new tour.
+
+- **Switch views any time:** `\m` (or **☰ Views**) shows the four views again. ● marks the one
+  you are in and ✓ the ones you started; picking one resumes where you left off. Its last line,
+  **Start over this view**, forgets that view's explanations so it begins fresh.
+- **Always know where you are:** the code's top bar names the view, for example "Since the last
+  commit · Section 3 of 12 · Warehouse.php".
+- **Newest code on the left,** the old code on the right. `\d` (or **Old side**) hides or shows
+  the old side in any view, keeping your place. In "how the code works" it is off at first;
+  `\d` compares each stop with where the branch started, and says so when the file has not
+  changed.
+
+The helper explains each part in a few short sentences
 and points at the lines. Ask it anything in the chat box, such as "where is this called from?";
 it searches, jumps there, and `\b` brings you back. The helper only reads; it never changes
 files.
@@ -246,7 +256,8 @@ parts of the selected chat are explained.
 | `\r` | explain this part again |
 | `\t` | plan a new tour of how the code works |
 | `\b` | back after a jump |
-| `\m` | switch between the changes and how the code works |
+| `\m` | the views: switch to another one, or start this one over |
+| `\d` | old side on or off |
 | `\f` | chat beside the code or floating |
 | `\h` | hide or show the chat |
 | `\q` | close |

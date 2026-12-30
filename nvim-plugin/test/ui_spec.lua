@@ -57,7 +57,7 @@ local function open(mode, options)
   walk.settings_path = options.settings_path or vim.fn.tempname()
   walk.open(mode, {
     info = { taskId = "t1", chatId = "c1", title = "Track 860", folder = folder, head = git(folder, "rev-parse", "HEAD"),
-      commitFrom = git(folder, "rev-parse", "HEAD"), ticketFrom = "", lastTurnFrom = options.last_turn_from or "", turnSnapshots = 0,
+      commitFrom = git(folder, "rev-parse", "HEAD"), ticketFrom = options.ticket_from or "", lastTurnFrom = options.last_turn_from or "", turnSnapshots = 0,
       saveFile = options.save_file or vim.fn.tempname() },
     helper = { claude = _G.test_folder .. "/fake-claude.sh", taskdeck = "taskdeck", work_folder = vim.fn.tempname() },
   })
@@ -357,7 +357,7 @@ return {
     open("commit")
     local bar = vim.wo[state.current.chat.windows.navigator].winbar
     close_all()
-    for _, label in ipairs({ "Prev", "Next", "Normal", "Lines", "Stop", "Redo", "Float", "Hide" }) do
+    for _, label in ipairs({ "Prev", "Next", "Views", "Old side", "Lines", "Stop", "Redo", "Float", "Hide" }) do
       assert(bar:find(label, 1, true), label .. " is missing: " .. bar)
     end
   end,
@@ -700,5 +700,129 @@ return {
     assert(not helper.alive(), "the helper still runs")
     assert(git(folder, "status", "--porcelain") == status, "the files changed")
     vim.cmd("silent! tabonly!")
+  end,
+  ["the newest code is on the left and the old code on the right"] = function()
+    open("commit")
+    local after, before = state.current.windows.after, state.current.windows.before
+    local newest_left = vim.api.nvim_win_get_position(after)[2] < vim.api.nvim_win_get_position(before)[2]
+    close_all()
+    assert(newest_left, "the old code is on the left")
+  end,
+  ["the code bar names the view"] = function()
+    open("commit")
+    local bar = vim.wo[state.current.windows.after].winbar
+    close_all()
+    assert(bar:find("Since the last commit · Section 1 of 3", 1, true), bar)
+  end,
+  ["\\d hides and shows the old side, keeping the place"] = function()
+    open("commit")
+    walk.next()
+    walk.toggle_old()
+    local hidden = state.current.windows.before == nil or not vim.api.nvim_win_is_valid(state.current.windows.before)
+    local index, card = state.current.index, state.current.chat.current
+    walk.toggle_old()
+    local before = state.current.windows.before
+    local shown = before ~= nil and vim.api.nvim_win_is_valid(before) and vim.wo[before].diff
+    close_all()
+    assert(hidden and shown, "hidden " .. tostring(hidden) .. ", shown again " .. tostring(shown))
+    assert(index == 2 and card ~= nil, tostring(index))
+  end,
+  ["\\d in how the code works compares a changed file with where the branch started"] = function()
+    vim.env.FAKE_CLAUDE_TOUR = "1"
+    local folder = repository()
+    local _, log = open("flow", { folder = folder, ticket_from = git(folder, "rev-parse", "HEAD") })
+    walk.ask_question("how does it work?")
+    vim.wait(5000, function() return state.current.stops and #state.current.stops > 0 end)
+    vim.env.FAKE_CLAUDE_TOUR = nil
+    local hidden_at_first = state.current.windows.before == nil
+    walk.toggle_old()
+    local before = state.current.windows.before
+    local old_lines = before and vim.api.nvim_win_is_valid(before) and vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(before), 0, 3, false) or {}
+    local compared = before ~= nil and vim.api.nvim_win_is_valid(before) and vim.wo[before].diff
+    wait_for_answers(log, 1)
+    close_all()
+    assert(hidden_at_first, "the tour showed the old side before \\d")
+    assert(compared and old_lines[2] == "line 2", vim.inspect(old_lines))
+  end,
+  ["\\d in how the code works says when a file did not change"] = function()
+    vim.env.FAKE_CLAUDE_TOUR = "1"
+    local folder = repository(false)
+    local _, log = open("flow", { folder = folder, ticket_from = git(folder, "rev-parse", "HEAD") })
+    walk.ask_question("how does it work?")
+    vim.wait(5000, function() return state.current.stops and #state.current.stops > 0 end)
+    vim.env.FAKE_CLAUDE_TOUR = nil
+    walk.toggle_old()
+    local before = state.current.windows.before
+    local bar = vim.wo[state.current.windows.after].winbar
+    wait_for_answers(log, 1)
+    close_all()
+    assert(before == nil or not vim.api.nvim_win_is_valid(before), "an old side for an unchanged file")
+    assert(bar:find("unchanged since the branch started", 1, true), bar)
+  end,
+  ["the view menu marks the view you are in and the ones you started"] = function()
+    local folder = repository()
+    open("commit", { folder = folder, ticket_from = git(folder, "rev-parse", "HEAD") })
+    local first = walk.view_menu_items()
+    walk.switch_view("ticket")
+    local second = walk.view_menu_items()
+    close_all()
+    local function label(items, view)
+      for _, item in ipairs(items) do
+        if item.view == view and item.action == "view" then return item.label end
+      end
+      return ""
+    end
+    assert(label(first, "commit"):find("^● ") and label(first, "ticket"):find("^  "), vim.inspect(first))
+    assert(label(second, "ticket"):find("^● ") and label(second, "commit"):find("^✓ "), vim.inspect(second))
+    assert(vim.tbl_contains(vim.tbl_map(function(item) return item.action end, first), "start_over"), vim.inspect(first))
+  end,
+  ["picking another view switches in the same tab and resumes where you left off"] = function()
+    local folder = repository()
+    open("commit", { folder = folder, ticket_from = git(folder, "rev-parse", "HEAD") })
+    walk.next()
+    local tab, running_helper = state.current.tabpage, state.current.helper
+    walk.switch_view("ticket")
+    local in_ticket = state.current.range_mode == "ticket" and state.current.index == 1 and state.current.mode == "diff"
+    walk.switch_view("commit")
+    local same_tab, same_helper = state.current.tabpage == tab, state.current.helper == running_helper
+    local resumed = state.current.range_mode == "commit" and state.current.index == 2
+    close_all()
+    assert(in_ticket and resumed, "ticket " .. tostring(in_ticket) .. ", resumed " .. tostring(resumed))
+    assert(same_tab and same_helper, "the walkthrough was reopened")
+  end,
+  ["a walkthrough opened again resumes the view where you left off"] = function()
+    local save_file = vim.fn.tempname()
+    local folder = open("commit", { save_file = save_file })
+    walk.next()
+    close_all()
+    open("commit", { folder = folder, save_file = save_file })
+    local index = state.current.index
+    close_all()
+    assert(index == 2, tostring(index))
+  end,
+  ["start over forgets this view's explanations and explains again"] = function()
+    local _, log = open("commit")
+    wait_for_answers(log, 1)
+    local key = state.current.sections[1].key
+    walk.next()
+    walk.start_over()
+    local cleared = #state.current.chat.cards[key].messages <= 1 and state.current.index == 1
+    wait_for_answers(log, 3)
+    local asked = vim.tbl_filter(function(message) return message:find("Section 1 of 3", 1, true) ~= nil end, sent_messages(log))
+    close_all()
+    assert(cleared, vim.inspect(state.current and state.current.chat.cards[key]))
+    assert(#asked == 2, vim.inspect(sent_messages(log)))
+  end,
+  ["start over in how the code works forgets the tour"] = function()
+    vim.env.FAKE_CLAUDE_TOUR = "1"
+    local _, log = open("flow")
+    walk.ask_question("how does it work?")
+    vim.wait(5000, function() return state.current.stops and #state.current.stops > 0 end)
+    vim.env.FAKE_CLAUDE_TOUR = nil
+    wait_for_answers(log, 2)
+    walk.start_over()
+    local stops, card = state.current.stops, state.current.chat.current
+    close_all()
+    assert(#stops == 0 and card == "tour:start", vim.inspect(stops) .. " " .. tostring(card))
   end,
 }
