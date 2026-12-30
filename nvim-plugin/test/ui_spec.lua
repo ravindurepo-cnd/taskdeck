@@ -825,4 +825,13 @@ return {
     close_all()
     assert(#stops == 0 and card == "tour:start", vim.inspect(stops) .. " " .. tostring(card))
   end,
+  ["start over finds the parts again from the current files"] = function()
+    local folder = open("commit")
+    local before = #state.current.sections
+    vim.fn.writefile({ "b 1", "b changed 2", "b 3", "b 4", "b 5" }, folder .. "/b.go")
+    walk.start_over()
+    local paths = vim.tbl_map(function(section) return section.path end, state.current.sections)
+    close_all()
+    assert(before == 3 and #paths == 4 and vim.tbl_contains(paths, "b.go"), before .. " " .. vim.inspect(paths))
+  end,
 }

@@ -218,7 +218,8 @@ plans of the code's flow, which may include code that did not change. `\t` plans
 
 - **Switch views any time:** `\m` (or **☰ Views**) shows the four views again. ● marks the one
   you are in and ✓ the ones you started; picking one resumes where you left off. Its last line,
-  **Start over this view**, forgets that view's explanations so it begins fresh.
+  **Start over this view**, rebuilds that view from the code as it is now: it finds the parts
+  again (picking up changes made since) and explains them from scratch.
 - **Always know where you are:** the code's top bar names the view, for example "Since the last
   commit · Section 3 of 12 · Warehouse.php".
 - **Newest code on the left,** the old code on the right. `\d` (or **Old side**) hides or shows

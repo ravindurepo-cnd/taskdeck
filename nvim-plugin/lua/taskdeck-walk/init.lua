@@ -911,8 +911,10 @@ function M.views()
   end)
 end
 
---- Starts the current view over: its explanations, the places reached from them and where the
---- person was are forgotten (the code tour also forgets its stops), and it begins again.
+--- Starts the current view over from the code as it is now: taskdeck's ranges are read again
+--- (the agent's newest turn, say) and a changes view finds its parts again; their explanations,
+--- the places reached from them and where the person was are forgotten (the code tour also
+--- forgets its stops), and it begins again.
 function M.start_over()
   local walk = state.current
   if not walk then return end
@@ -923,6 +925,13 @@ function M.start_over()
     forgotten["tour:start"] = true
   else
     for _, section in ipairs(walk.sections or {}) do forgotten[section.key] = true end
+  end
+  local fresh_info = load_info(walk.options)
+  if fresh_info then
+    walk.info = fresh_info
+  end
+  if view ~= "flow" and load_range(walk, view) then
+    for _, section in ipairs(walk.sections) do forgotten[section.key] = true end
   end
   for key in pairs(forgotten) do
     local card = walk.chat.cards[key]
